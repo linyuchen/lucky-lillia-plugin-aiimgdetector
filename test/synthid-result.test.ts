@@ -20,6 +20,27 @@ describe('SynthID request error descriptions', () => {
     expect(message).toContain('本次请求未通过网页校验')
     expect(message).not.toMatch(/失效|过期|登录/)
   })
+
+  it('never mentions SynthID in user-facing result or failure copy', async () => {
+    const { describeManualSynthIdFailure } = await import('../src/synthid-manual.js')
+    const results = [
+      formatSynthId({ status: 'detected', source: 'google' }),
+      formatSynthId({ status: 'not_detected' }),
+      formatSynthId({ status: 'uncertain' }),
+      formatSynthId({ status: 'uncertain', reason: 6 }),
+    ]
+    const kinds = [
+      'config', 'runtime', 'browser', 'proxy', 'terms', 'auth', 'permission', 'verification',
+      'rate-limit', 'busy', 'network', 'timeout', 'request', 'response', 'cancelled', 'server',
+    ] as const
+    const failures = kinds.flatMap(kind => [
+      describeSynthIdFailure(new SynthIdError(kind, 'fixture', 7, 15, kind === 'network' ? 'ETIMEDOUT' : undefined)),
+      describeManualSynthIdFailure(new SynthIdError(kind, 'fixture', 7, 15)),
+    ])
+    for (const text of [...results, ...failures]) {
+      expect(text).not.toMatch(/synthid/i)
+    }
+  })
 })
 
 describe('SynthID RPC status classification', () => {
@@ -141,7 +162,7 @@ describe('SynthID wire results', () => {
     expect(parseSynthIdResponse(imageResult(2).body!.toString())).toEqual({ status: 'not_detected' })
     const result = parseSynthIdResponse(imageResult(1, 1, null, 2).body!.toString())
     expect(result).toEqual({ status: 'uncertain', reason: 2 })
-    if (result.status === 'uncertain') expect(formatSynthId(result)).toBe('SynthID 无法判断：图片分辨率过低。')
+    if (result.status === 'uncertain') expect(formatSynthId(result)).toBe('无法判断是否为 AI 生成：图片分辨率过低。')
   })
 
   it('reads quota backoff, including protobuf duration strings and nanoseconds', () => {

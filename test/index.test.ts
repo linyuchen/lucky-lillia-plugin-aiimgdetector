@@ -342,13 +342,13 @@ describe('SynthID integration', () => {
   it('explains why SynthID could not decide when vision is off', async () => {
     synthid.mockResolvedValue({ status: 'uncertain', reason: 6 })
     await setup({ synthid: enabled, vision: false })
-    expect(await app.bot().receive('ai吗' + image())).toEqual(['<quote id="message-1"/>SynthID 无法判断：图片可能经过修改，或只在局部使用了 AI。'])
+    expect(await app.bot().receive('ai吗' + image())).toEqual(['<quote id="message-1"/>无法判断是否为 AI 生成：图片可能经过修改，或只在局部使用了 AI。'])
   })
 
   it('does not hide quota failure behind an earlier negative watermark check', async () => {
     synthid.mockResolvedValue({ status: 'quota_exceeded', retryAfterSeconds: 12 })
     await setup({ synthid: enabled, vision: false })
-    expect(await app.bot().receive('ai吗' + image())).toEqual(['<quote id="message-1"/>SynthID 检测额度暂时用完，请约 12 秒后再试。'])
+    expect(await app.bot().receive('ai吗' + image())).toEqual(['<quote id="message-1"/>检测额度暂时用完，请约 12 秒后再试。'])
   })
 
   it('asks the user to log in when the browser session is missing or expired', async () => {
@@ -371,7 +371,7 @@ describe('SynthID integration', () => {
   it('reports a protocol change instead of an unmarked image', async () => {
     synthid.mockRejectedValue(new SynthIdError('response', 'malformed response'))
     await setup({ synthid: enabled, vision: false })
-    expect(await app.bot().receive('ai吗' + image())).toEqual([expect.stringContaining('SynthID 返回了无法识别的结果')])
+    expect(await app.bot().receive('ai吗' + image())).toEqual([expect.stringContaining('检测服务返回了无法识别的结果')])
   })
 
   it.each([SynthIdError, ManualSynthIdError])('reports a denied request without asking for login or exposing its raw error', async ErrorType => {

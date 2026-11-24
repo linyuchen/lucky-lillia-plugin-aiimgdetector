@@ -21,9 +21,9 @@ export class ManualSynthIdError extends SynthIdError {}
 
 export function describeManualSynthIdFailure(error: SynthIdError): string {
   switch (error.kind) {
-    case 'config': return 'SynthID 凭证不完整、格式错误或账号不一致，请使用浏览器登录自动填写，或按插件设置中的获取说明重新填写。'
-    case 'auth': return 'SynthID 登录凭证已失效，请重新登录自动填写，或重新获取登录凭据（refresh_token）。'
-    case 'verification': return 'SynthID 未接受本次请求提供的网页校验凭据，请确认上传标识与网页校验凭据来自同一次检测，或在网页完成新检测后一起更新。'
+    case 'config': return '检测凭证不完整、格式错误或账号不一致，请在插件设置中重新登录自动填写，或按获取说明重新填写。'
+    case 'auth': return '检测登录凭证已失效，请在插件设置中重新登录自动填写，或重新获取登录凭据（refresh_token）。'
+    case 'verification': return '检测服务未接受本次请求提供的网页校验凭据，请确认上传标识与网页校验凭据来自同一次检测，或在网页完成新检测后一起更新。'
     default: return describeSynthIdFailure(error)
   }
 }

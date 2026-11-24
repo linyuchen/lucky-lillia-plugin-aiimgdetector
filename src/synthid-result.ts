@@ -138,7 +138,7 @@ export function formatSynthId(result: Exclude<SynthIdResult, { status: 'quota_ex
       5: '图片质量过低',
       6: '图片可能经过修改，或只在局部使用了 AI',
     }
-    return `SynthID 无法判断：${reasons[result.reason ?? 0] ?? '没有足够的信息'}。`
+    return `无法判断是否为 AI 生成：${reasons[result.reason ?? 0] ?? '没有足够的信息'}。`
   }
   const sources: Record<string, string> = { google: 'Google', openai: 'OpenAI', nvidia: 'NVIDIA', kakao: 'Kakao' }
   const source = result.source && (Object.hasOwn(sources, result.source.toLowerCase()) ? sources[result.source.toLowerCase()] : result.source)
@@ -147,31 +147,31 @@ export function formatSynthId(result: Exclude<SynthIdResult, { status: 'quota_ex
 
 export function describeSynthIdFailure(error: SynthIdError): string {
   switch (error.kind) {
-    case 'runtime': return 'SynthID HTTP 运行环境不可用，当前需要 Node.js 24 或以上版本。'
+    case 'runtime': return '检测运行环境不可用，当前需要 Node.js 24 或以上版本。'
     case 'config':
-    case 'browser': return 'SynthID 浏览器无法启动，请确认运行 Bot 的电脑已安装 Chrome 或 Edge，并且能打开桌面窗口。'
-    case 'proxy': return 'SynthID 浏览器无法使用当前代理，请检查「代理」插件的地址与账号密码；浏览器不支持带账号密码的 SOCKS5 代理。'
-    case 'terms': return '请在插件设置中点击「登录 SynthID」，完成登录窗口中的首次使用提示。'
-    case 'auth': return 'SynthID 尚未登录或登录已失效，请在插件设置中点击「登录 SynthID」。'
-    case 'permission': return 'SynthID 服务拒绝了本次检测请求。'
-    case 'verification': return 'SynthID 本次请求未通过网页校验，请稍后再试。'
+    case 'browser': return '浏览器无法启动，请确认运行 Bot 的电脑已安装 Chrome 或 Edge，并且能打开桌面窗口。'
+    case 'proxy': return '浏览器无法使用当前代理，请检查「代理」插件的地址与账号密码；浏览器不支持带账号密码的 SOCKS5 代理。'
+    case 'terms': return '请在插件设置中打开检测登录窗口，完成首次使用提示。'
+    case 'auth': return '检测服务尚未登录或登录已失效，请在插件设置中完成登录。'
+    case 'permission': return '检测服务拒绝了本次检测请求。'
+    case 'verification': return '本次请求未通过网页校验，请稍后再试。'
     case 'rate-limit': return error.retryAfterSeconds
-      ? `SynthID 检测额度暂时用完，请约 ${error.retryAfterSeconds} 秒后再试。`
-      : 'SynthID 检测过于频繁或额度暂时用完，请稍后再试。'
-    case 'busy': return 'SynthID 检测队列已满，请稍后再试。'
+      ? `检测额度暂时用完，请约 ${error.retryAfterSeconds} 秒后再试。`
+      : '检测请求过于频繁或额度暂时用完，请稍后再试。'
+    case 'busy': return '检测队列已满，请稍后再试。'
     case 'network': {
       const reasons: Record<SynthIdNetworkCode, string> = {
         ECONNRESET: '连接被重置（ECONNRESET）', ECONNREFUSED: '连接被拒绝（ECONNREFUSED）',
         ENOTFOUND: '域名解析失败（ENOTFOUND）', EAI_AGAIN: '域名解析暂时失败（EAI_AGAIN）', ETIMEDOUT: '连接超时（ETIMEDOUT）',
       }
       return error.networkCode && reasons[error.networkCode]
-        ? `登录页加载失败：${reasons[error.networkCode]}。请在 Bot「代理」插件中测试 https://synthid.com/，确认该网站能通过当前代理访问后重试。`
-        : '连不上 SynthID 检测服务，请检查网络或代理设置。'
+        ? `登录页加载失败：${reasons[error.networkCode]}。请检查 Bot「代理」插件设置，确认当前代理可正常连接检测服务后重试。`
+        : '连不上检测服务，请检查网络或代理设置。'
     }
-    case 'timeout': return '连不上 SynthID 检测服务，请检查网络或代理设置。'
-    case 'request': return 'SynthID 无法处理这张图片，请尝试发送原图。'
-    case 'response': return 'SynthID 返回了无法识别的结果，检测接口可能已变更。'
-    case 'cancelled': return 'SynthID 检测已取消。'
-    default: return 'SynthID 检测失败，请稍后再试。'
+    case 'timeout': return '连不上检测服务，请检查网络或代理设置。'
+    case 'request': return '无法处理这张图片，请尝试发送原图。'
+    case 'response': return '检测服务返回了无法识别的结果，检测接口可能已变更。'
+    case 'cancelled': return '检测已取消。'
+    default: return '检测失败，请稍后再试。'
   }
 }
