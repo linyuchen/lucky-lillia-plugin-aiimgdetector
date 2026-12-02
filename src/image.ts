@@ -1,17 +1,21 @@
 import type { Context } from '@luckylillia-dev/plugin-sdk'
 
-/** Downloaded once, for every check */
+/** Downloaded once, for every check: an image, or a video (`type` starting with `video/`) */
 export interface Image {
   data: ArrayBuffer
   type: string
 }
 
-const MAX_SIZE = 20 * 1024 * 1024
+export type MediaKind = 'image' | 'video'
+
+export const MAX_SIZE: Record<MediaKind, number> = { image: 20 * 1024 * 1024, video: 100 * 1024 * 1024 }
+
+export const isVideo = (media: Image) => media.type.startsWith('video/')
 // Exact QQ media hosts only. Message senders cannot introduce a domain they
 // control, a local address, a different port, or a redirect destination.
 const IMAGE_HOSTS = new Set(['gchat.qpic.cn', 'c2cpicdw.qpic.cn', 'multimedia.nt.qq.com.cn'])
 
-function imageUrl(input: string): URL {
+function mediaUrl(input: string): URL {
   if (typeof input !== 'string' || input.length > 16 * 1024 || /[\x00-\x20\x7f\\]/.test(input)) throw new Error('unsupported image URL')
   let url: URL
   try { url = new URL(input) } catch { throw new Error('unsupported image URL') }
@@ -41,15 +45,36 @@ function imageType(bytes: Uint8Array): string | undefined {
   }
 }
 
-export async function download(ctx: Context, url: string): Promise<Image> {
-  const target = imageUrl(url)
+function videoType(bytes: Uint8Array): string | undefined {
+  const text = (start: number, end: number) => String.fromCharCode(...bytes.subarray(start, end))
+  // ISO media (MP4, MOV) that is not an image: the image brands are taken above
+  if (text(4, 8) === 'ftyp') return text(8, 12) === 'qt  ' ? 'video/quicktime' : 'video/mp4'
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'video/webm'
+}
+
+/** A file's address as the bot's own API gave it, not one from a message: QQ's file servers have no fixed hosts */
+function fileUrl(input: string): URL {
+  let url: URL
+  try { url = new URL(input) } catch { throw new Error('unsupported file URL') }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('unsupported file URL')
+  return url
+}
+
+/**
+ * An image, or with `kind` video a video, from a QQ media host. `fromApi`: the address came from the bot's API (a
+ * file's), so any http(s) host will do and redirects are followed.
+ */
+export async function download(ctx: Context, url: string, kind: MediaKind = 'image', fromApi = false): Promise<Image> {
+  const max = MAX_SIZE[kind]
+  const target = fromApi ? fileUrl(url) : mediaUrl(url)
+  const timeout = kind === 'video' ? 120_000 : 30_000
   const response = await ctx.http.fetch(target.href, {
-    redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(30_000),
-  }, { timeout: 30_000, proxyAgent: '' })
+    redirect: fromApi ? 'follow' : 'error', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(timeout),
+  }, { timeout, proxyAgent: '' })
   const length = response.headers.get('content-length')
-  if (!response.ok || response.redirected || length !== null && Number(length) > MAX_SIZE || !response.body) {
+  if (!response.ok || response.redirected && !fromApi || length !== null && Number(length) > max || !response.body) {
     await response.body?.cancel()
-    throw new Error('image download was refused or exceeds 20 MB')
+    throw new Error(`${kind} download was refused or exceeds ${max / 1024 / 1024} MB`)
   }
   const reader = response.body.getReader(), chunks: Uint8Array[] = []
   let size = 0
@@ -58,7 +83,7 @@ export async function download(ctx: Context, url: string): Promise<Image> {
       const { done, value } = await reader.read()
       if (done) break
       size += value.byteLength
-      if (size > MAX_SIZE) throw new Error('the image is over 20 MB')
+      if (size > max) throw new Error(`the ${kind} is over ${max / 1024 / 1024} MB`)
       chunks.push(value)
     }
   } catch (error) {
@@ -68,7 +93,7 @@ export async function download(ctx: Context, url: string): Promise<Image> {
   const data = new Uint8Array(size)
   let offset = 0
   for (const chunk of chunks) { data.set(chunk, offset); offset += chunk.byteLength }
-  const type = imageType(data)
-  if (!type) throw new Error('the response is not a supported image')
+  const type = kind === 'video' ? videoType(data) : imageType(data)
+  if (!type) throw new Error(`the response is not a supported ${kind}`)
   return { data: data.buffer, type }
 }

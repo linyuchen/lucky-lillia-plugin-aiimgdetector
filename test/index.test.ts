@@ -14,10 +14,14 @@ let vision: FakeAnswer
 let synthid: MockInstance<SynthIdClient['detect']>
 
 const verdict = (value: unknown) => completion(JSON.stringify(value), 'vision-model-2026')
+/** The start of an MP4: its ftyp box */
+const MP4 = Buffer.from([0, 0, 0, 0x18, ...Buffer.from('ftypisom'), 0, 0, 2, 0, ...Buffer.from('isomiso2'), 0, 0, 0, 8, ...Buffer.from('free')])
 
 function route(call: FakeCall): FakeAnswer | undefined {
   // QQ sends some images as octet-stream: the plugin reads the type from the bytes
   if (call.path === '/img.png') return { body: PNG, type: 'application/octet-stream' }
+  if (call.path === '/clip.mp4') return { body: MP4, type: 'application/octet-stream' }
+  if (call.path === '/not-a-video') return { body: PNG, type: 'video/mp4' }
   if (call.path === '/openai/v1/content_provenance_checks') return provenance
   if (call.path === '/vision/v1/chat/completions') return vision
 }
@@ -28,6 +32,7 @@ async function setup(config: Partial<AiImgDetector.Config> = {}, defaultAi = 'Vi
   vi.spyOn(app.ctx.http, 'fetch').mockImplementation((url, init, options) => {
     const requested = String(url)
     const local = requested === 'https://gchat.qpic.cn/fixture.png' ? fake.url + '/img.png'
+      : requested.startsWith('https://multimedia.nt.qq.com.cn/') ? fake.url + new URL(requested).pathname
       : requested.startsWith('https://api.openai.com/v1/')
         ? fake.url + '/openai/v1/' + requested.slice('https://api.openai.com/v1/'.length) : requested
     if (!String(local).startsWith(fake.url + '/')) throw new Error('unexpected external request in test')
@@ -46,6 +51,7 @@ async function setup(config: Partial<AiImgDetector.Config> = {}, defaultAi = 'Vi
 }
 
 const image = () => '<img src="https://gchat.qpic.cn/fixture.png"/>'
+const video = (path = 'clip.mp4') => `<video src="https://multimedia.nt.qq.com.cn/${path}"/>`
 
 beforeEach(async () => {
   provenance = { json: { object: 'content_provenance_check', created_at: 1, results: [{ type: 'synthid', outcome: 'not_detected' }] } }
@@ -88,7 +94,7 @@ describe('aiimgdetector', () => {
   it.each(['ai吗', '/ai吗', '/AI吗'])('detects an image directly after the registered command %s', async command => {
     provenance = { json: { results: [{ type: 'c2pa', outcome: 'detected' }] } }
     await setup()
-    expect(app.ctx.commands.list()).toContainEqual(expect.objectContaining({ name: 'ai吗', description: '检测图片是否由 AI 生成' }))
+    expect(app.ctx.commands.list()).toContainEqual(expect.objectContaining({ name: 'ai吗', description: '检测图片或视频是否由 AI 生成' }))
     expect(await app.bot().receive(command + image())).toEqual(['<quote id="message-1"/>图片由 OpenAI 制作。'])
     expect(fake.calls.filter(call => call.path.endsWith('/content_provenance_checks'))).toHaveLength(1)
   })
@@ -501,5 +507,122 @@ describe('configuration updates', () => {
     expect(await bot.receive('ai吗' + image())).toEqual([])
     expect(await bot.receive('查图' + image())).toHaveLength(1)
     expect(synthid.mock.contexts[1]).not.toBe(synthid.mock.contexts[0])
+  })
+})
+
+describe('aiimgdetector videos', () => {
+  const enabled = { timeout: 1000 }
+
+  it('sends the whole video to OpenAI and SynthID, and never to the vision model', async () => {
+    synthid.mockImplementation(async value => {
+      expect(Buffer.from(value.data)).toEqual(MP4)
+      expect(value.type).toBe('video/mp4')
+      return { status: 'detected', source: 'google', confidence: 'high' }
+    })
+    await setup({ synthid: enabled })
+    expect(await app.bot().receive('ai吗' + video())).toEqual(['<quote id="message-1"/>视频是 Google 生成'])
+    const checks = fake.calls.filter(call => call.path === '/openai/v1/content_provenance_checks')
+    expect(checks).toHaveLength(1)
+    expect(fake.calls.some(call => call.path.startsWith('/vision/'))).toBe(false)
+  })
+
+  it('checks a quoted video, and says when OpenAI finds its marks', async () => {
+    provenance = { json: { results: [{ type: 'c2pa', outcome: 'detected' }] } }
+    await setup()
+    const answer = await app.bot().receive(`<quote id="clip-message">${video()}</quote>ai吗`)
+    expect(answer).toEqual(['<quote id="clip-message"/>视频由 OpenAI 制作。'])
+  })
+
+  it('takes OpenAI refusing a video as no answer rather than a failure', async () => {
+    provenance = { status: 400, json: { error: { message: 'Unsupported file type' } } }
+    synthid.mockResolvedValue({ status: 'not_detected' })
+    await setup({ synthid: enabled })
+    const bot = app.bot()
+    expect(await bot.receive('ai吗' + video())).toEqual(['<quote id="message-1"/>没有找到 AI 特征，但不能完全确认不是 AI。'])
+
+    synthid.mockResolvedValue({ status: 'uncertain', reason: 2 })
+    expect(await bot.receive('ai吗' + video())).toEqual(['<quote id="message-2"/>无法判断是否为 AI 生成：视频分辨率过低。'])
+  })
+
+  it('says which checks work for videos when only the vision model is on', async () => {
+    await setup({ provenance: false })
+    expect(await app.bot().receive('ai吗' + video())).toEqual(['<quote id="message-1"/>视频只能用 OpenAI 水印检测或 SynthID 检测，请在 aiimgdetector 插件的设置里打开。'])
+    expect(fake.calls.some(call => call.path.startsWith('/vision/'))).toBe(false)
+  })
+
+  it('names a video SynthID cannot take, and one that does not download', async () => {
+    synthid.mockRestore()
+    await setup({ provenance: false, synthid: enabled })
+    const bot = app.bot()
+    // Not MP4, MOV or WebM by its bytes, and not from a QQ media host
+    expect(await bot.receive('ai吗' + video('not-a-video'))).toEqual(['<quote id="message-1"/>视频下载失败（最大 100 MB），请稍后再试。'])
+    expect(await bot.receive('ai吗<video src="https://example.com/clip.mp4"/>')).toEqual(['<quote id="message-2"/>视频下载失败（最大 100 MB），请稍后再试。'])
+    expect(fake.calls.map(call => call.path)).toEqual(['/not-a-video'])
+  })
+})
+
+describe('aiimgdetector files', () => {
+  const enabled = { timeout: 1000 }
+  /** The NTQQ account, whose API hands out file addresses on QQ's file servers */
+  function ntqqBot() {
+    const getGroupFileUrl = vi.fn(async ({ file_id }: { file_id: string }) => ({ url: `https://ftn.example.invalid/ftn_handler/${file_id}/?fname=x` }))
+    const getPrivateFileUrl = vi.fn(async ({ file_id }: { file_id: string }) => ({ url: `https://ftn.example.invalid/ftn_handler/${file_id}/?fname=x` }))
+    const bot = app.bot({ platform: 'ntqq', internal: { getGroupFileUrl, getPrivateFileUrl } })
+    return Object.assign(bot, { getGroupFileUrl, getPrivateFileUrl })
+  }
+  const file = (title: string, id = 'clip', size = 1234) => `<file id="${id}" title="${title}" size="${size}"/>`
+
+  async function setupFiles(config: Partial<AiImgDetector.Config> = {}) {
+    await setup(config)
+    // Files come from QQ's file servers, whatever their host: route them to the fixtures
+    const fetch = vi.mocked(app.ctx.http.fetch).getMockImplementation()!
+    vi.mocked(app.ctx.http.fetch).mockImplementation((url, init, options) => {
+      const parsed = new URL(String(url))
+      if (parsed.hostname === 'ftn.example.invalid') {
+        expect(init?.redirect).toBe('follow')
+        return fetch(fake.url + (parsed.pathname.includes('/clip/') ? '/clip.mp4' : '/img.png'), init, options)
+      }
+      return fetch(url, init, options)
+    })
+  }
+
+  it('asks the group for a video file\'s address only when checking it, and checks it as a video', async () => {
+    synthid.mockImplementation(async value => {
+      expect(value.type).toBe('video/mp4')
+      return { status: 'detected', source: 'google' }
+    })
+    await setupFiles({ synthid: enabled })
+    const bot = ntqqBot()
+    expect(await bot.receive('ai吗' + file('录屏.MP4'), { guildId: 'group' })).toEqual(['<quote id="message-1"/>视频是 Google 生成'])
+    expect(bot.getGroupFileUrl).toHaveBeenCalledExactlyOnceWith({ group_id: 'group', file_id: 'clip' })
+  })
+
+  it('checks a quoted image file in a private chat', async () => {
+    provenance = { json: { results: [{ type: 'c2pa', outcome: 'detected' }] } }
+    await setupFiles()
+    const bot = ntqqBot()
+    expect(await bot.receive(`<quote id="file-message">${file('photo.png', 'photo')}</quote>ai吗`)).toEqual(['<quote id="file-message"/>图片由 OpenAI 制作。'])
+    expect(bot.getPrivateFileUrl).toHaveBeenCalledExactlyOnceWith({ file_id: 'photo' })
+    expect(bot.getGroupFileUrl).not.toHaveBeenCalled()
+  })
+
+  it('turns away other files and ones too large without fetching them', async () => {
+    await setupFiles()
+    const bot = ntqqBot()
+    expect(await bot.receive('ai吗' + file('notes.zip'), { guildId: 'group' })).toEqual(['<quote id="message-1"/>只能检测图片或视频文件。'])
+    expect(await bot.receive('ai吗' + file('big.mp4', 'clip', 100 * 1024 * 1024 + 1), { guildId: 'group' })).toEqual(['<quote id="message-2"/>视频超过 100 MB，无法检测。'])
+    expect(await bot.receive('ai吗' + file('big.jpg', 'photo', 20 * 1024 * 1024 + 1), { guildId: 'group' })).toEqual(['<quote id="message-3"/>图片超过 20 MB，无法检测。'])
+    expect(bot.getGroupFileUrl).not.toHaveBeenCalled()
+    expect(fake.calls).toEqual([])
+  })
+
+  it('says the download failed when there is no address to be had', async () => {
+    await setupFiles()
+    const other = app.bot({ selfId: 'other' })
+    expect(await other.receive('ai吗' + file('photo.png', 'photo'), { guildId: 'group' })).toEqual(['<quote id="message-1"/>图片下载失败，请稍后再试。'])
+    const bot = ntqqBot()
+    bot.getGroupFileUrl.mockRejectedValueOnce(new Error('文件已过期'))
+    expect(await bot.receive('ai吗' + file('photo.png', 'photo'), { guildId: 'group' })).toEqual(['<quote id="message-1"/>图片下载失败，请稍后再试。'])
+    expect(fake.calls).toEqual([])
   })
 })

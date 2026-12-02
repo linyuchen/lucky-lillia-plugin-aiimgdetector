@@ -34,7 +34,7 @@ export function provenanceService(ai: AiProvider, name?: string): string | undef
  */
 export async function checkProvenance(ai: AiProvider, name: string, image: Image): Promise<ProvenanceResponse> {
   const form = new FormData()
-  form.append('file', new Blob([image.data], { type: image.type }), 'image')
+  form.append('file', new Blob([image.data], { type: image.type }), image.type.startsWith('video/') ? 'video' : 'image')
   const response = await ai.request(name, '/content_provenance_checks', { method: 'POST', body: form })
   return await response.json() as ProvenanceResponse
 }

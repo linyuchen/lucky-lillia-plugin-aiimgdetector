@@ -128,24 +128,25 @@ export function parseSynthIdResponse(text: string): SynthIdResult {
   }
 }
 
-export function formatSynthId(result: Exclude<SynthIdResult, { status: 'quota_exceeded' }>): string {
+/** `noun`: what was checked, 图片 or 视频 */
+export function formatSynthId(result: Exclude<SynthIdResult, { status: 'quota_exceeded' }>, noun = '图片'): string {
   if (result.status === 'not_detected') return '没有找到 AI 特征，但不能完全确认不是 AI。'
   if (result.status === 'uncertain') {
     const reasons: Record<number, string> = {
-      1: '图片为空',
-      2: '图片分辨率过低',
-      3: '图片细节不足',
-      5: '图片质量过低',
-      6: '图片可能经过修改，或只在局部使用了 AI',
+      1: `${noun}为空`,
+      2: `${noun}分辨率过低`,
+      3: `${noun}细节不足`,
+      5: `${noun}质量过低`,
+      6: `${noun}可能经过修改，或只在局部使用了 AI`,
     }
     return `无法判断是否为 AI 生成：${reasons[result.reason ?? 0] ?? '没有足够的信息'}。`
   }
   const sources: Record<string, string> = { google: 'Google', openai: 'OpenAI', nvidia: 'NVIDIA', kakao: 'Kakao' }
   const source = result.source && (Object.hasOwn(sources, result.source.toLowerCase()) ? sources[result.source.toLowerCase()] : result.source)
-  return `图片是 ${source || 'AI'} 生成`
+  return `${noun}是 ${source || 'AI'} 生成`
 }
 
-export function describeSynthIdFailure(error: SynthIdError): string {
+export function describeSynthIdFailure(error: SynthIdError, noun = '图片'): string {
   switch (error.kind) {
     case 'runtime': return '检测运行环境不可用，当前需要 Node.js 24 或以上版本。'
     case 'config':
@@ -169,7 +170,7 @@ export function describeSynthIdFailure(error: SynthIdError): string {
         : '连不上检测服务，请检查网络或代理设置。'
     }
     case 'timeout': return '连不上检测服务，请检查网络或代理设置。'
-    case 'request': return '无法处理这张图片，请尝试发送原图。'
+    case 'request': return noun === '视频' ? '无法处理这个视频：只支持 MP4、MOV、WebM，且不超过 100 MB。' : '无法处理这张图片，请尝试发送原图。'
     case 'response': return '检测服务返回了无法识别的结果，检测接口可能已变更。'
     case 'cancelled': return '检测已取消。'
     default: return '检测失败，请稍后再试。'

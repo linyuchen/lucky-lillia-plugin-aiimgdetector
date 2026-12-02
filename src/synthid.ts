@@ -3,7 +3,7 @@ import { mkdir, readFile, realpath, rename, rm, unlink, writeFile } from 'node:f
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Context, Http } from '@luckylillia-dev/plugin-sdk'
-import type { Image } from './image.js'
+import { MAX_SIZE, type Image } from './image.js'
 import { launchSynthIdBrowser, type SynthIdBrowserSession } from './synthid-browser.js'
 import { HttpSynthIdClient, type HttpSynthIdOptions } from './synthid-http.js'
 import { describeSynthIdFailure, SynthIdError, type SynthIdResult } from './synthid-result.js'
@@ -33,7 +33,7 @@ interface CapturedCredentials {
 // All entries in one instance share a profile and queue. The last owner closes
 // the browser and removes this entry, including during plugin reload.
 const sessions = new Map<string, ManagedSession>()
-const supported = /^image\/(?:jpeg|png|webp|gif|bmp|avif|heic|heif|tiff)$/
+const supported = /^(?:image\/(?:jpeg|png|webp|gif|bmp|avif|heic|heif|tiff)|video\/(?:mp4|quicktime|webm))$/
 const cancelled = () => new SynthIdError('cancelled', 'SynthID operation was cancelled')
 
 class ManagedSession {
@@ -420,8 +420,9 @@ export class SynthIdClient {
   async detect(image: Image): Promise<SynthIdResult> {
     if (this.disposed) throw cancelled()
     const mime = image.type.split(';')[0].trim().toLowerCase()
-    if (!supported.test(mime) || !image.data.byteLength || image.data.byteLength > 20 * 1024 * 1024) {
-      throw new SynthIdError('request', 'SynthID needs a supported image of at most 20 MB')
+    const kind = mime.startsWith('video/') ? 'video' : 'image'
+    if (!supported.test(mime) || !image.data.byteLength || image.data.byteLength > MAX_SIZE[kind]) {
+      throw new SynthIdError('request', `SynthID needs a supported ${kind} of at most ${MAX_SIZE[kind] / 1024 / 1024} MB`)
     }
     // Snapshot before either context initialization or the shared queue waits.
     // An update affects only subsequent requests, including credential identity.

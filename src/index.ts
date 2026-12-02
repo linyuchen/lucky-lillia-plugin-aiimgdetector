@@ -1,6 +1,6 @@
 import { Context, h, Schema, Session } from '@luckylillia-dev/plugin-sdk'
 import type { AiError } from '@luckylillia-dev/plugin-aiprovider'
-import { download, Image } from './image.js'
+import { download, Image, isVideo, MAX_SIZE, type MediaKind } from './image.js'
 import { checkProvenance, provenanceService } from './provenance.js'
 import { SynthIdClient, handleSynthId, type SynthIdConfig } from './synthid.js'
 import { describeSynthIdFailure, formatSynthId, SynthIdError } from './synthid-result.js'
@@ -19,7 +19,7 @@ export interface Config {
 }
 
 export const Config: Schema<Config> = Schema.object({
-  trigger: Schema.string().pattern(/^\s*\S*\s*$/).default('ai吗').description('触发词，不分大小写：对着图片回复它，或者它后面直接带图'),
+  trigger: Schema.string().pattern(/^\s*\S*\s*$/).default('ai吗').description('触发词，不分大小写：对着图片或视频回复它，或者它后面直接带图或视频'),
   cooldown: Schema.natural().role('ms').default(10_000).description('同一个群（或私聊）两次检测至少隔多久'),
   provenance: Schema.union([
     Schema.const(false),
@@ -60,7 +60,13 @@ export const Config: Schema<Config> = Schema.object({
 })
 
 interface Picked {
-  url: string
+  /** For a file: none, its address comes from the bot's API by `fileId` */
+  url?: string
+  /** Undefined for a file that is neither an image nor a video by its name */
+  kind?: MediaKind
+  fileId?: string
+  /** A file's size as the message gives it */
+  size?: number
   /** The message the image is in, which the answer quotes */
   messageId?: string
 }
@@ -101,6 +107,8 @@ export function apply(ctx: Context, config: Config) {
   }
 
   async function verdict(image: Image): Promise<string> {
+    const video = isVideo(image)
+    const noun = video ? '视频' : '图片'
     // Whether a check ran to the end without finding anything, and what failed on the way
     let checked = false
     let failure: unknown
@@ -110,19 +118,23 @@ export function apply(ctx: Context, config: Config) {
     if (watermarkAi) {
       try {
         const answer = await checkProvenance(ctx.ai, watermarkAi, image)
-        if (answer.results?.some(result => result.outcome === 'detected')) return '图片由 OpenAI 制作。'
+        if (answer.results?.some(result => result.outcome === 'detected')) return `${noun}由 OpenAI 制作。`
         checked = true
       } catch (e) {
-        failure = e
-        logger.warn('watermark check failed:', (e as Error).message)
+        // OpenAI may not take videos: a refused video is not a failure worth reporting over the other checks
+        if (video && (e as Partial<AiError>)?.kind === 'request') logger.info('watermark check refused the video:', (e as Error).message)
+        else {
+          failure = e
+          logger.warn('watermark check failed:', (e as Error).message)
+        }
       }
     }
     if (config.synthid && active) {
       try {
         const result = await synthid.detect(image)
-        if (result.status === 'detected') return formatSynthId(result)
+        if (result.status === 'detected') return formatSynthId(result, noun)
         if (result.status === 'not_detected') checked = true
-        else if (result.status === 'uncertain') inconclusive = formatSynthId(result)
+        else if (result.status === 'uncertain') inconclusive = formatSynthId(result, noun)
         else if (result.status === 'quota_exceeded') {
           failure ??= new SynthIdError('rate-limit', 'SynthID account quota exceeded', undefined, result.retryAfterSeconds)
         }
@@ -131,7 +143,8 @@ export function apply(ctx: Context, config: Config) {
         if (active) logger.warn('SynthID check failed:', (e as Error).message)
       }
     }
-    if (config.vision && active) {
+    // The models take images only
+    if (config.vision && active && !video) {
       try {
         const result = await judgeByVision(ctx.ai, config.vision, image)
         if (result) return formatVision(result)
@@ -141,9 +154,10 @@ export function apply(ctx: Context, config: Config) {
         logger.warn('vision check failed:', (e as Error).message)
       }
     }
-    if (failure) return describeFailure(failure)
+    if (failure) return describeFailure(failure, noun)
     if (inconclusive) return inconclusive
-    if (checked) return formatSynthId({ status: 'not_detected' })
+    if (checked) return formatSynthId({ status: 'not_detected' }, noun)
+    if (video && !config.synthid && !watermarkAi) return '视频只能用 OpenAI 水印检测或 SynthID 检测，请在 aiimgdetector 插件的设置里打开。'
     if (config.provenance) return config.provenance.ai
       ? '所选服务无法用于水印检测，请重新选择 OpenAI 官方服务，或打开看图判断。'
       : '没有可用于水印检测的 OpenAI 官方服务，请在 AI 服务中添加，或打开看图判断。'
@@ -151,19 +165,29 @@ export function apply(ctx: Context, config: Config) {
   }
 
   if (!trigger) return
-  ctx.command(trigger, '检测图片是否由 AI 生成').action(async ({ session, next }) => {
-    const picked = pickImage(session)
+  ctx.command(trigger, '检测图片或视频是否由 AI 生成').action(async ({ session, next }) => {
+    const picked = pickMedia(session)
     // A message starting with the word is not always meant for this plugin
     if (!picked) return next()
     if (cooling(`${session.platform}:${session.channelId}`)) return next()
     // Quote the message the image is in: with several images in a busy group, that says which one it was about
     const reply = (text: string) => session.send(picked.messageId ? [h('quote', { id: picked.messageId }), h.text(text)] : h.text(text))
+    const { kind } = picked
+    if (!kind) {
+      await reply('只能检测图片或视频文件。')
+      return
+    }
+    if (picked.size !== undefined && picked.size > MAX_SIZE[kind]) {
+      await reply(kind === 'video' ? '视频超过 100 MB，无法检测。' : '图片超过 20 MB，无法检测。')
+      return
+    }
     let image: Image
     try {
-      image = await download(ctx, picked.url)
+      const url = picked.fileId === undefined ? picked.url! : await fileAddress(session, picked.fileId)
+      image = await download(ctx, url, kind, picked.fileId !== undefined)
     } catch (e) {
-      logger.warn('cannot download the image:', (e as Error).message)
-      await reply('图片下载失败，请稍后再试。')
+      logger.warn(`cannot download the ${kind}:`, (e as Error).message)
+      await reply(kind === 'video' ? '视频下载失败（最大 100 MB），请稍后再试。' : '图片下载失败，请稍后再试。')
       return
     }
     if (!active) return
@@ -172,13 +196,38 @@ export function apply(ctx: Context, config: Config) {
   })
 }
 
-/** An image of the message itself first, then one of the message it quotes */
-function pickImage(session: Session): Picked | undefined {
-  const own = h.select(session.elements.filter(element => element.type !== 'quote'), 'img')[0]
-  if (own) return { url: String(own.attrs.src ?? own.attrs.url), messageId: session.messageId }
+const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp|bmp|avif|heic|heif|tiff?)$/i
+const VIDEO_FILE = /\.(?:mp4|m4v|mov|webm)$/i
+
+function firstMedia(elements: h[]): Omit<Picked, 'messageId'> | undefined {
+  const found = h.select(elements, 'img, video, file')[0]
+  if (!found) return
+  if (found.type !== 'file') return { url: String(found.attrs.src ?? found.attrs.url), kind: found.type === 'video' ? 'video' : 'image' }
+  // NTQQ gives a file no address, only its id: the address is asked for when it is checked
+  const name = String(found.attrs.title ?? found.attrs.name ?? '')
+  const kind = IMAGE_FILE.test(name) ? 'image' : VIDEO_FILE.test(name) ? 'video' : undefined
+  const size = Number(found.attrs.size)
+  return { kind, fileId: String(found.attrs.id ?? ''), size: Number.isFinite(size) && size > 0 ? size : undefined }
+}
+
+/** A file's download address, from the NTQQ account's API; it expires, so it is asked for just before downloading. */
+async function fileAddress(session: Session, fileId: string): Promise<string> {
+  const api = session.bot.platform === 'ntqq' ? session.bot.internal : undefined
+  if (!fileId || !api) throw new Error('files can only be fetched on the NTQQ account')
+  const result = session.isDirect
+    ? await api.getPrivateFileUrl?.({ file_id: fileId })
+    : await api.getGroupFileUrl?.({ group_id: session.guildId, file_id: fileId })
+  if (typeof result?.url !== 'string' || !result.url) throw new Error('no download address for the file')
+  return result.url
+}
+
+/** An image, video or file of the message itself first, then one of the message it quotes */
+function pickMedia(session: Session): Picked | undefined {
+  const own = firstMedia(session.elements.filter(element => element.type !== 'quote'))
+  if (own) return { ...own, messageId: session.messageId }
   const quote = session.elements.find(element => element.type === 'quote')
-  const quoted = quote && h.select(quote.children, 'img')[0]
-  if (quoted) return { url: String(quoted.attrs.src ?? quoted.attrs.url), messageId: quote.attrs.id || session.messageId }
+  const quoted = quote && firstMedia(quote.children)
+  if (quoted) return { ...quoted, messageId: quote.attrs.id || session.messageId }
 }
 
 function formatVision(result: VisionResult): string {
@@ -188,9 +237,9 @@ function formatVision(result: VisionResult): string {
 }
 
 /** What group members can act on; the details go to the log */
-function describeFailure(error: unknown): string {
+function describeFailure(error: unknown, noun: string): string {
   if (error instanceof ManualSynthIdError) return describeManualSynthIdFailure(error)
-  if (error instanceof SynthIdError) return describeSynthIdFailure(error)
+  if (error instanceof SynthIdError) return describeSynthIdFailure(error, noun)
   switch ((error as Partial<AiError>)?.kind) {
     case 'rate-limit': return '检测请求过于频繁，请稍后再试。'
     case 'quota': return 'AI 服务的余额或额度用完了。'

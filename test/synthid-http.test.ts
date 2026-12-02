@@ -35,6 +35,22 @@ describe('browser-free SynthID HTTP client', () => {
     expect(lifecycle.snapshot).toHaveBeenCalledOnce()
     await plugin.dispose()
   })
+  it('uploads a video whole as a video, on the video detection path', async () => {
+    const bytes = Buffer.from([0, 0, 0, 0x18, ...Buffer.from('ftypisom'), 0, 0, 2, 0, ...Buffer.from('isomiso2')])
+    expect(await client.detect({ data: Uint8Array.from(bytes).buffer, type: 'video/mp4' })).toMatchObject({ status: 'detected' })
+    const start = fake.calls.find(c => c.headers['x-goog-upload-command'] === 'start')!
+    expect(start.raw.toString()).toBe('file_name video.mp4')
+    expect(fake.calls.find(c => c.headers['x-goog-upload-command'] === 'upload, finalize')!.raw).toEqual(bytes)
+    const detection = fake.calls.find(c => c.path.startsWith('/synthid/detect?'))!
+    expect(new URLSearchParams(detection.path.split('?')[1]).get('source-path')).toBe('/video-detection')
+    expect(new URLSearchParams(detection.raw.toString()).get('f.req')).toContain('video/mp4')
+  })
+  it('takes videos up to 100 MB but no other video formats', async () => {
+    await expect(client.detect({ data: new ArrayBuffer(8), type: 'video/x-msvideo' })).rejects.toMatchObject({ kind: 'request' })
+    await expect(client.detect({ data: new ArrayBuffer(100 * 1024 * 1024 + 1), type: 'video/mp4' })).rejects.toMatchObject({ kind: 'request' })
+    await expect(client.detect({ data: new ArrayBuffer(20 * 1024 * 1024 + 1), type: 'image/png' })).rejects.toMatchObject({ kind: 'request' })
+    expect(fake.calls).toEqual([])
+  })
   it('keeps page cookies on SynthID requests without leaking them to challenge or upload hosts', async () => {
     fixture.page.headers = { 'set-cookie': 'sid=fixture-cookie; Path=/; Secure' }
     await client.detect(image())

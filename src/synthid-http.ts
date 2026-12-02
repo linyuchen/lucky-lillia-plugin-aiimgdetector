@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@luckylillia-dev/plugin-sdk'
-import type { Image } from './image.js'
+import { MAX_SIZE, type Image } from './image.js'
 import { SynthIdTokenStore, type SynthIdTokens } from './synthid-auth.js'
 import { parseSynthIdResponse, SynthIdError, type SynthIdResult } from './synthid-result.js'
 import type { LifecycleClient, RequestReference } from './synthid-http-runtime/entry.mjs'
@@ -14,6 +14,7 @@ const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 const EXTENSIONS: Record<string, string> = {
   'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif',
   'image/bmp': 'bmp', 'image/avif': 'avif', 'image/heic': 'heic', 'image/heif': 'heif', 'image/tiff': 'tiff',
+  'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm',
 }
 export interface HttpSynthIdOptions {
   refreshToken: string
@@ -88,8 +89,9 @@ export class HttpSynthIdClient {
     const signal = external ? AbortSignal.any([this.abort.signal, external]) : this.abort.signal
     const mime = image.type.split(';')[0].trim().toLowerCase()
     if (signal.aborted) return Promise.reject(cancelled())
-    if (!Object.hasOwn(EXTENSIONS, mime) || !image.data.byteLength || image.data.byteLength > 20 * 1024 * 1024) {
-      return Promise.reject(new SynthIdError('request', 'SynthID needs a supported, non-empty image of at most 20 MB'))
+    const kind = mime.startsWith('video/') ? 'video' : 'image'
+    if (!Object.hasOwn(EXTENSIONS, mime) || !image.data.byteLength || image.data.byteLength > MAX_SIZE[kind]) {
+      return Promise.reject(new SynthIdError('request', `SynthID needs a supported, non-empty ${kind} of at most ${MAX_SIZE[kind] / 1024 / 1024} MB`))
     }
     if (this.active.size >= 4) return Promise.reject(new SynthIdError('busy', 'SynthID account queue is full'))
     const task = this.prepare(image, mime, signal).catch(error => { throw failure(error, signal) })
@@ -258,7 +260,7 @@ export class HttpSynthIdClient {
       if (!generated.success || typeof generated.bgToken !== 'string' || !/^![\x21-\x7e]+$/.test(generated.bgToken)) throw new SynthIdError('response', 'SynthID verification token generation failed')
       const headers = { Authorization: 'Basic amI5dChNbS0qNjFlczJJVzpyZyRHNUp1QENpV29OJVNS', 'Push-ID': 'feeds/szvztmw263lqqp',
         'Push-Filename': path, 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' }
-      const start = await request(UPLOAD, { method: 'POST', body: `file_name image.${EXTENSIONS[mime]}`,
+      const start = await request(UPLOAD, { method: 'POST', body: `file_name ${mime.startsWith('video/') ? 'video' : 'image'}.${EXTENSIONS[mime]}`,
         headers: { ...headers, 'X-Goog-Upload-Protocol': 'resumable', 'X-Goog-Upload-Command': 'start', 'X-Goog-Upload-Header-Content-Length': String(image.data.byteLength) } }, 'start')
       let uploadUrl: URL
       try {
@@ -271,7 +273,7 @@ export class HttpSynthIdClient {
       if (uploaded.headers.get('x-goog-upload-status') !== 'final' || (await uploaded.text()).trim() !== blobref) throw new SynthIdError('response', 'SynthID upload did not finalize at the generated path')
       const endpoint = new URL('/_/WatermarkApp/data/batchexecute', ORIGIN)
       if (typeof session.config.cfb2h !== 'string' || !session.config.cfb2h || typeof session.config.FdrFJe !== 'string' || !session.config.FdrFJe) throw new SynthIdError('response', 'SynthID page metadata is incomplete')
-      endpoint.search = new URLSearchParams({ rpcids: 'TZRKo', 'source-path': '/image-detection', bl: session.config.cfb2h,
+      endpoint.search = new URLSearchParams({ rpcids: 'TZRKo', 'source-path': mime.startsWith('video/') ? '/video-detection' : '/image-detection', bl: session.config.cfb2h,
         'f.sid': session.config.FdrFJe, hl: session.config.hl || 'en-US', _reqid: session.nextRequestId(), rt: 'c' }).toString()
       const form = entry.attachWebXsrf(new URLSearchParams({ 'f.req': JSON.stringify([[['TZRKo', JSON.stringify([null, [[[mime, null, null, null, null, null, blobref]]], 0]), null, 'generic']]]) }), session.config)
       const response = await session.request(endpoint.href, { method: 'POST', body: form.toString() + '&', headers: {
