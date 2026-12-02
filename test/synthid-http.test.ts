@@ -124,6 +124,64 @@ describe('browser-free SynthID HTTP client', () => {
     expect(lifecycle.dispose).toHaveBeenCalledTimes(2)
   })
 
+  /** Make `ctx.http` fail to connect, as it does: an error with the code, the proxy address in the message */
+  function dropConnections(matches: (url: string) => boolean, times: number, code = 'ECONNRESET') {
+    const fetch = vi.mocked(app.ctx.http.fetch).getMockImplementation()!
+    let dropped = 0
+    vi.mocked(app.ctx.http.fetch).mockImplementation((url, init, options) => {
+      if (dropped < times && matches(String(url))) {
+        dropped++
+        return Promise.reject(Object.assign(new Error('cannot reach upload: via http://user:secret@proxy.invalid'), { code }))
+      }
+      return fetch(url, init, options)
+    })
+    return () => dropped
+  }
+  const isUpload = (url: string) => new URL(url).pathname.includes('upload')
+
+  it('starts the whole detection over once after a dropped connection, with a fresh path and token', async () => {
+    const dropped = dropConnections(isUpload, 1)
+    expect(await client.detect(image())).toMatchObject({ status: 'detected' })
+    expect(dropped()).toBe(1)
+    expect(lifecycle.snapshot).toHaveBeenCalledTimes(2)
+    expect(lifecycle.snapshot.mock.calls[0][0]).not.toBe(lifecycle.snapshot.mock.calls[1][0])
+  })
+
+  it('gives up after the one retry, keeping only the connection error code', async () => {
+    const dropped = dropConnections(isUpload, 5, 'UND_ERR_CONNECT_TIMEOUT')
+    const error = await client.detect(image()).catch(e => e)
+    expect(error).toMatchObject({ kind: 'network', networkCode: 'ETIMEDOUT' })
+    expect(error.message).toContain('UND_ERR_CONNECT_TIMEOUT')
+    expect(error.message).not.toMatch(/secret|proxy\.invalid/)
+    expect(dropped()).toBe(2)
+  })
+
+  it('retries signing in once after a dropped connection', async () => {
+    const dropped = dropConnections(url => new URL(url).pathname.includes('token'), 1)
+    expect(await client.detect(image())).toMatchObject({ status: 'detected' })
+    expect(dropped()).toBe(1)
+  })
+
+  it('does not retry a timeout', async () => {
+    const quick = new HttpSynthIdClient(app.ctx, { refreshToken: 'quick-timeout', timeout: 35, loadRuntime: fixtureRuntime(lifecycle) })
+    fixture.auth = { sse: ['stalled'], hold: true, type: 'text/plain' }
+    await expect(quick.detect(image())).rejects.toMatchObject({ kind: 'timeout' })
+    expect(fake.calls.filter(c => c.path.startsWith('/synthid/token?'))).toHaveLength(1)
+  })
+
+  it('gives a video at least two minutes whatever the configured timeout', async () => {
+    const quick = new HttpSynthIdClient(app.ctx, { refreshToken: fixture.config.refreshToken, timeout: 1000, loadRuntime: fixtureRuntime(lifecycle) })
+    // Uploads that take longer than the configured second
+    const fetch = vi.mocked(app.ctx.http.fetch).getMockImplementation()!
+    vi.mocked(app.ctx.http.fetch).mockImplementation(async (url, init, options) => {
+      if (isUpload(String(url))) await new Promise(resolve => setTimeout(resolve, 1200))
+      return fetch(url, init, options)
+    })
+    await expect(quick.detect(image())).rejects.toMatchObject({ kind: 'timeout' })
+    const bytes = Buffer.from([0, 0, 0, 0x18, ...Buffer.from('ftypisom'), 0, 0, 2, 0, ...Buffer.from('isomiso2')])
+    expect(await quick.detect({ data: Uint8Array.from(bytes).buffer, type: 'video/mp4' })).toMatchObject({ status: 'detected' })
+  }, 15_000)
+
   it('keeps permission refusal distinct from watermark absence and does not retry it', async () => {
     fixture.detection = rpc(null, 7)
     await expect(client.detect(image())).rejects.toMatchObject({ kind: 'permission', code: 7 })

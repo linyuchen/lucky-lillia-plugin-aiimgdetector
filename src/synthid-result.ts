@@ -10,6 +10,23 @@ export type SynthIdErrorKind = 'config' | 'runtime' | 'browser' | 'proxy' | 'ter
 
 export type SynthIdNetworkCode = 'ECONNRESET' | 'ECONNREFUSED' | 'ENOTFOUND' | 'EAI_AGAIN' | 'ETIMEDOUT'
 
+const NETWORK_CODES: Record<string, SynthIdNetworkCode> = {
+  ECONNRESET: 'ECONNRESET', EPIPE: 'ECONNRESET', UND_ERR_SOCKET: 'ECONNRESET',
+  ECONNREFUSED: 'ECONNREFUSED', ENOTFOUND: 'ENOTFOUND', EAI_AGAIN: 'EAI_AGAIN',
+  ETIMEDOUT: 'ETIMEDOUT', UND_ERR_CONNECT_TIMEOUT: 'ETIMEDOUT', UND_ERR_HEADERS_TIMEOUT: 'ETIMEDOUT', UND_ERR_BODY_TIMEOUT: 'ETIMEDOUT',
+}
+
+/** The connection error's code, as `ctx.http` reports it (`code`, or down the cause chain); only the code, never the message */
+export function connectionCode(error: unknown): string | undefined {
+  for (let cause = error as { code?: unknown, cause?: unknown } | undefined, depth = 0; cause && depth < 8; cause = cause.cause as typeof cause, depth++) {
+    if (typeof cause.code === 'string' && /^[A-Z][A-Z0-9_]{1,40}$/.test(cause.code)) return cause.code
+  }
+}
+
+export function networkCodeOf(code: string | undefined): SynthIdNetworkCode | undefined {
+  return code && Object.hasOwn(NETWORK_CODES, code) ? NETWORK_CODES[code] : undefined
+}
+
 /** Messages contain no response bodies, tokens, or upload paths: they are safe to log. */
 export class SynthIdError extends Error {
   readonly name = 'SynthIdError'
@@ -146,7 +163,8 @@ export function formatSynthId(result: Exclude<SynthIdResult, { status: 'quota_ex
   return `${noun}是 ${source || 'AI'} 生成`
 }
 
-export function describeSynthIdFailure(error: SynthIdError, noun = '图片'): string {
+/** `during`: login, from the WebUI's login window, or a detection */
+export function describeSynthIdFailure(error: SynthIdError, noun = '图片', during: 'detect' | 'login' = 'detect'): string {
   switch (error.kind) {
     case 'runtime': return '检测运行环境不可用，当前需要 Node.js 24 或以上版本。'
     case 'config':
@@ -165,11 +183,19 @@ export function describeSynthIdFailure(error: SynthIdError, noun = '图片'): st
         ECONNRESET: '连接被重置（ECONNRESET）', ECONNREFUSED: '连接被拒绝（ECONNREFUSED）',
         ENOTFOUND: '域名解析失败（ENOTFOUND）', EAI_AGAIN: '域名解析暂时失败（EAI_AGAIN）', ETIMEDOUT: '连接超时（ETIMEDOUT）',
       }
-      return error.networkCode && reasons[error.networkCode]
-        ? `登录页加载失败：${reasons[error.networkCode]}。请检查 Bot「代理」插件设置，确认当前代理可正常连接检测服务后重试。`
-        : '连不上检测服务，请检查网络或代理设置。'
+      const reason = error.networkCode && reasons[error.networkCode]
+      if (during === 'login') {
+        return reason
+          ? `登录页加载失败：${reason}。请检查 Bot「代理」插件设置，确认当前代理可正常连接检测服务后重试。`
+          : '连不上检测服务，请检查网络或代理设置。'
+      }
+      return reason
+        ? `连不上检测服务：${reason}，已重试一次。请检查网络或 Bot「代理」插件设置。`
+        : '连不上检测服务，已重试一次。请检查网络或代理设置。'
     }
-    case 'timeout': return '连不上检测服务，请检查网络或代理设置。'
+    case 'timeout': return during === 'login'
+      ? '连不上检测服务，请检查网络或代理设置。'
+      : `${noun}检测超时：网络或代理较慢时，可在插件设置里调大「检测超时」。`
     case 'request': return noun === '视频' ? '无法处理这个视频：只支持 MP4、MOV、WebM，且不超过 100 MB。' : '无法处理这张图片，请尝试发送原图。'
     case 'response': return '检测服务返回了无法识别的结果，检测接口可能已变更。'
     case 'cancelled': return '检测已取消。'

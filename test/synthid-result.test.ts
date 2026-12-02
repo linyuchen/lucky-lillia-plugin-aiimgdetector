@@ -21,6 +21,13 @@ describe('SynthID request error descriptions', () => {
     expect(message).not.toMatch(/失效|过期|登录/)
   })
 
+  it('says a detection was retried once and names the connection error, and how to fix a timeout', () => {
+    expect(describeSynthIdFailure(new SynthIdError('network', 'x', undefined, undefined, 'ECONNRESET'))).toBe('连不上检测服务：连接被重置（ECONNRESET），已重试一次。请检查网络或 Bot「代理」插件设置。')
+    expect(describeSynthIdFailure(new SynthIdError('network', 'x'))).toBe('连不上检测服务，已重试一次。请检查网络或代理设置。')
+    expect(describeSynthIdFailure(new SynthIdError('timeout', 'x'), '视频')).toBe('视频检测超时：网络或代理较慢时，可在插件设置里调大「检测超时」。')
+    // Signing in from the WebUI is not a detection: nothing was retried
+    expect(describeSynthIdFailure(new SynthIdError('network', 'x', undefined, undefined, 'ECONNRESET'), '图片', 'login')).toMatch(/^登录页加载失败：连接被重置（ECONNRESET）/)
+  })
   it('never mentions SynthID in user-facing result or failure copy', async () => {
     const { describeManualSynthIdFailure } = await import('../src/synthid-manual.js')
     const results = [

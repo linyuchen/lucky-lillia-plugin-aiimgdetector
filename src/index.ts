@@ -38,7 +38,7 @@ export const Config: Schema<Config> = Schema.object({
       refreshToken: Schema.string().role('secret').hidden(),
       bgToken: Schema.string().role('secret').hidden(),
       pushFilename: Schema.string().role('secret').hidden(),
-      timeout: Schema.natural().min(1000).max(120_000).role('ms').default(30_000).description('检测超时'),
+      timeout: Schema.natural().min(1000).max(120_000).role('ms').default(30_000).description('检测超时：视频至少 120 秒。连接失败会自动重试一次'),
       credentials: Schema.union([
         Schema.object({
           refreshToken: Schema.string().role('secret').default('').description('登录凭据（refresh_token）'),

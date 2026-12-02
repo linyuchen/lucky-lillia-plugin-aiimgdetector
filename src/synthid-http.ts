@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@luckylillia-dev/plugin-sdk'
 import { MAX_SIZE, type Image } from './image.js'
 import { SynthIdTokenStore, type SynthIdTokens } from './synthid-auth.js'
-import { parseSynthIdResponse, SynthIdError, type SynthIdResult } from './synthid-result.js'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { connectionCode, networkCodeOf, parseSynthIdResponse, SynthIdError, type SynthIdResult } from './synthid-result.js'
 import type { LifecycleClient, RequestReference } from './synthid-http-runtime/entry.mjs'
 
 const ORIGIN = 'https://synthid.com'
@@ -22,7 +23,11 @@ export interface HttpSynthIdOptions {
   /** Replace the interpreter process in isolated wire tests. */
   loadRuntime?: () => Promise<typeof import('./synthid-http-runtime/entry.mjs')>
 }
-interface Operation { signal: AbortSignal; reference: RequestReference }
+/** A video uploads tens of MB, often through a proxy: it gets at least this long whatever the setting */
+export const VIDEO_TIMEOUT = 120_000
+/** Before the one retry after a connection failure */
+const RETRY_DELAY = 1000
+interface Operation { signal: AbortSignal; reference: RequestReference; timeout: number }
 interface Job {
   run?: () => Promise<SynthIdResult>
   resolve: (result: SynthIdResult) => void
@@ -108,7 +113,14 @@ export class HttpSynthIdClient {
     const entry = await this.runtime
     const reference = entry.createIndependentRequestReference({ userAgent: USER_AGENT })
     const started = Date.now()
-    const tokens = await this.authenticate({ signal: AbortSignal.any([signal, AbortSignal.timeout(this.options.timeout)]), reference })
+    const timeout = mime.startsWith('video/') ? Math.max(this.options.timeout, VIDEO_TIMEOUT) : this.options.timeout
+    const authOperation = { signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]), reference, timeout }
+    const tokens = await this.authenticate(authOperation).catch(async error => {
+      // A dropped connection is often a moment's: try once more while time is left
+      if (!(error instanceof SynthIdError) || error.kind !== 'network' || authOperation.signal.aborted) throw error
+      await sleep(RETRY_DELAY, undefined, { signal: authOperation.signal }).catch(() => { throw failure(undefined, authOperation.signal) })
+      return this.authenticate(authOperation)
+    })
     signal.throwIfAborted()
     const authElapsed = Date.now() - started
     for (const [key, account] of accounts) prune(key, account)
@@ -121,14 +133,22 @@ export class HttpSynthIdClient {
         run: async () => {
           signal.throwIfAborted()
           if (account.retryAt > Date.now()) throw new SynthIdError('rate-limit', 'SynthID account is cooling down', undefined, Math.ceil((account.retryAt - Date.now()) / 1000))
-          const deadline = AbortSignal.timeout(Math.max(1, this.options.timeout - authElapsed))
-          const operation = { reference, signal: AbortSignal.any([signal, deadline]) }
+          const deadline = AbortSignal.timeout(Math.max(1, timeout - authElapsed))
+          const operation = { reference, signal: AbortSignal.any([signal, deadline]), timeout }
           try {
-            for (let attempt = 0, auth = tokens; ; attempt++) {
+            let refreshed = false, retried = false
+            for (let auth = tokens; ;) {
               try { return await this.detectQueued(image, mime, auth, operation, entry) }
               catch (error) {
-                if (!(error instanceof SynthIdError) || error.code !== 16 || attempt) throw error
-                auth = await this.authenticate(operation, true)
+                if (!(error instanceof SynthIdError)) throw error
+                if (error.code === 16 && !refreshed) {
+                  refreshed = true
+                  auth = await this.authenticate(operation, true)
+                } else if (error.kind === 'network' && !retried && !operation.signal.aborted) {
+                  // The whole chain again: the verification token is bound to one upload path and used once
+                  retried = true
+                  await sleep(RETRY_DELAY, undefined, { signal: operation.signal })
+                } else throw error
               }
             }
           } catch (error) { throw failure(error, operation.signal) }
@@ -160,9 +180,11 @@ export class HttpSynthIdClient {
     headers.delete('content-length')
     let response: Response
     try { response = await this.ctx.http.fetch(url, { ...init, headers, signal, redirect: 'error' }) }
-    catch {
+    catch (error) {
       if (signal.aborted) throw failure(undefined, signal)
-      throw new SynthIdError('network', `SynthID ${stage} could not connect`)
+      // The code only: the message may name the proxy, credentials included
+      const code = connectionCode(error)
+      throw new SynthIdError('network', `SynthID ${stage} could not connect (${code ?? 'unknown'})`, undefined, undefined, networkCodeOf(code))
     }
     if (!response.ok) {
       await response.body?.cancel()
@@ -240,7 +262,7 @@ export class HttpSynthIdClient {
       }
       lifecycle = entry.createLifecycleClient({ signal: operation.signal,
         webidlBrandErrors: true,
-        timeouts: { init: Math.min(this.options.timeout, 25_000), snapshot: Math.min(this.options.timeout, 15_000) }, maxLifetimeMs: Math.max(100, this.options.timeout) })
+        timeouts: { init: Math.min(operation.timeout, 25_000), snapshot: Math.min(operation.timeout, 15_000) }, maxLifetimeMs: Math.max(100, operation.timeout) })
       const initialized = await lifecycle.initialize({ ...await session.environment(),
         program: challenge.program, globalName: challenge.globalName, rawExperiments: challenge.clientExperimentsStateBlob ?? '',
         experiments: entry.normalizeOfficialExperimentState(challenge.clientExperimentsStateBlob),

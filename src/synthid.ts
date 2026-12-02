@@ -476,7 +476,7 @@ function safeInitializationError(error: unknown): SynthIdError | undefined {
 }
 
 function safeError(error: unknown): string {
-  return error instanceof SynthIdError ? describeSynthIdFailure(error) : '无法启动或保存 SynthID 登录，请检查浏览器、网络和插件数据目录。'
+  return error instanceof SynthIdError ? describeSynthIdFailure(error, '图片', 'login') : '无法启动或保存 SynthID 登录，请检查浏览器、网络和插件数据目录。'
 }
 
 function validCredentials(value: unknown): value is SynthIdCredentials {
