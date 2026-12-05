@@ -38,7 +38,7 @@ function manualError(error: unknown): ManualSynthIdError {
 const ORIGIN = 'https://synthid.com'
 const UPLOAD = 'https://content-push.googleapis.com/upload/'
 const TOKEN = 'https://securetoken.googleapis.com/v1/token?key=AIzaSyCjADz3UffE3DF5HZ--7MgVEXrbt6Bgcck'
-const DETECT = ORIGIN + '/_/WatermarkApp/data/batchexecute?rpcids=TZRKo&source-path=%2Fimage-detection&hl=en-US&rt=c'
+const DETECT = ORIGIN + '/_/WatermarkApp/data/batchexecute?rpcids=vZ4jac&source-path=%2Fimage-detection&hl=en-US&rt=c'
 const DROPZONE = '/synthid-demo-drop-zone/ttl_1d/'
 const WEB_HEADERS = {
   Origin: ORIGIN,
@@ -242,9 +242,9 @@ export class ManualSynthIdClient {
       const blob = await this.upload(image, mime, auth)
       try {
         const media = [mime, null, null, null, null, null, blob]
-        const request = JSON.stringify([null, [[media]], 0])
+        const request = JSON.stringify([[null, [[media]], 0]])
         const result = await this.post(DETECT, {
-          body: new URLSearchParams({ 'f.req': JSON.stringify([[['TZRKo', request, null, 'generic']]]) }),
+          body: new URLSearchParams({ 'f.req': JSON.stringify([[['vZ4jac', request, null, 'generic']]]) }),
           headers: {
             'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8',
             'X-Same-Domain': '1',
@@ -304,6 +304,7 @@ export class ManualSynthIdClient {
         const kind = status === 429 ? 'rate-limit'
           : status === 403 ? 'permission'
           : status === 401 || status === 400 && stage === 'auth' ? 'auth'
+          : status === 400 && stage === 'detect' ? 'response'
           : status >= 500 ? 'server' : 'request'
         throw new ManualSynthIdError(kind, `SynthID ${stage} returned HTTP ${status}`, stage === 'detect' && status === 401 ? 16 : status,
           status === 429 ? retryAfter(response.headers.get('retry-after')) : undefined)

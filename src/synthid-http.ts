@@ -7,6 +7,8 @@ import { connectionCode, networkCodeOf, parseSynthIdResponse, SynthIdError, type
 import type { LifecycleClient, RequestReference } from './synthid-http-runtime/entry.mjs'
 
 const ORIGIN = 'https://synthid.com'
+const RPC_ID = 'vZ4jac'
+const VIDEO_DEFAULT_FPS = 30
 const TOKEN = 'https://securetoken.googleapis.com/v1/token?key=AIzaSyCjADz3UffE3DF5HZ--7MgVEXrbt6Bgcck'
 const CREATE = 'https://waa-pa.clients6.google.com/$rpc/google.internal.waa.v1.Waa/Create'
 const UPLOAD = 'https://content-push.googleapis.com/upload/'
@@ -190,7 +192,8 @@ export class HttpSynthIdClient {
       await response.body?.cancel()
       const status = response.status
       const kind = status === 429 ? 'rate-limit' : status === 401 || stage === 'auth' && status === 400 ? 'auth'
-        : status === 403 ? 'permission' : status >= 500 ? 'server' : 'request'
+        : status === 403 ? 'permission' : status === 400 && stage === 'detect' ? 'response'
+        : status >= 500 ? 'server' : 'request'
       throw new SynthIdError(kind, `SynthID ${stage} returned HTTP ${status}`, stage === 'detect' && status === 401 ? 16 : status,
         status === 429 ? retryAfter(response.headers.get('retry-after')) : undefined)
     }
@@ -293,11 +296,15 @@ export class HttpSynthIdClient {
       const uploaded = await request(uploadUrl.href, { method: 'POST', body: image.data,
         headers: { ...headers, 'X-Goog-Upload-Command': 'upload, finalize', 'X-Goog-Upload-Offset': '0' } }, 'upload, finalize')
       if (uploaded.headers.get('x-goog-upload-status') !== 'final' || (await uploaded.text()).trim() !== blobref) throw new SynthIdError('response', 'SynthID upload did not finalize at the generated path')
+      const video = mime.startsWith('video/')
       const endpoint = new URL('/_/WatermarkApp/data/batchexecute', ORIGIN)
       if (typeof session.config.cfb2h !== 'string' || !session.config.cfb2h || typeof session.config.FdrFJe !== 'string' || !session.config.FdrFJe) throw new SynthIdError('response', 'SynthID page metadata is incomplete')
-      endpoint.search = new URLSearchParams({ rpcids: 'TZRKo', 'source-path': mime.startsWith('video/') ? '/video-detection' : '/image-detection', bl: session.config.cfb2h,
+      endpoint.search = new URLSearchParams({ rpcids: RPC_ID, 'source-path': video ? '/video-detection' : '/image-detection', bl: session.config.cfb2h,
         'f.sid': session.config.FdrFJe, hl: session.config.hl || 'en-US', _reqid: session.nextRequestId(), rt: 'c' }).toString()
-      const form = entry.attachWebXsrf(new URLSearchParams({ 'f.req': JSON.stringify([[['TZRKo', JSON.stringify([null, [[[mime, null, null, null, null, null, blobref]]], 0]), null, 'generic']]]) }), session.config)
+      const requestPayload = video
+        ? [[null, [[[mime, null, null, null, null, null, blobref]]], 0, null, null, null, VIDEO_DEFAULT_FPS]]
+        : [[null, [[[mime, null, null, null, null, null, blobref]]], 0]]
+      const form = entry.attachWebXsrf(new URLSearchParams({ 'f.req': JSON.stringify([[[RPC_ID, JSON.stringify(requestPayload), null, 'generic']]]) }), session.config)
       const response = await session.request(endpoint.href, { method: 'POST', body: form.toString() + '&', headers: {
         'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8', 'X-Same-Domain': '1',
         'X-Goog-Ext-525006476-Jspb': JSON.stringify([auth.idToken, null, null, null, null, generated.bgToken]),

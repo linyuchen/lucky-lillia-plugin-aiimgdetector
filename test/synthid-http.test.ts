@@ -42,8 +42,13 @@ describe('browser-free SynthID HTTP client', () => {
     expect(start.raw.toString()).toBe('file_name video.mp4')
     expect(fake.calls.find(c => c.headers['x-goog-upload-command'] === 'upload, finalize')!.raw).toEqual(bytes)
     const detection = fake.calls.find(c => c.path.startsWith('/synthid/detect?'))!
-    expect(new URLSearchParams(detection.path.split('?')[1]).get('source-path')).toBe('/video-detection')
-    expect(new URLSearchParams(detection.raw.toString()).get('f.req')).toContain('video/mp4')
+    const query = new URLSearchParams(detection.path.split('?')[1])
+    expect(query.get('rpcids')).toBe('vZ4jac')
+    expect(query.get('source-path')).toBe('/video-detection')
+    const envelope = JSON.parse(new URLSearchParams(detection.raw.toString()).get('f.req')!)
+    expect(envelope[0][0][0]).toBe('vZ4jac')
+    const payload = JSON.parse(envelope[0][0][1])
+    expect(payload).toEqual([[null, [[['video/mp4', null, null, null, null, null, '/synthid-demo-drop-zone/ttl_1d/' + start.headers['push-filename']]]], 0, null, null, null, 30]])
   })
   it('takes videos up to 100 MB but no other video formats', async () => {
     await expect(client.detect({ data: new ArrayBuffer(8), type: 'video/x-msvideo' })).rejects.toMatchObject({ kind: 'request' })
@@ -77,7 +82,11 @@ describe('browser-free SynthID HTTP client', () => {
       expect(lifecycle.snapshot.mock.calls[i][0]).toBe('/synthid-demo-drop-zone/ttl_1d/' + path)
       const form = new URLSearchParams(detections[i].raw.toString())
       expect(form.get('at')).toBe('fixture-at')
-      expect(JSON.stringify(JSON.parse(form.get('f.req')!))).toContain(path)
+      const query = new URLSearchParams(detections[i].path.split('?')[1])
+      expect(query.get('rpcids')).toBe('vZ4jac')
+      const envelope = JSON.parse(form.get('f.req')!)
+      expect(envelope[0][0][0]).toBe('vZ4jac')
+      expect(JSON.parse(envelope[0][0][1])).toEqual([[null, [[['image/png', null, null, null, null, null, '/synthid-demo-drop-zone/ttl_1d/' + path]]], 0]])
       expect(detections[i].headers['x-same-domain']).toBe('1')
     }
     expect(fake.calls.some(c => c.path === '/synthid/interpreter')).toBe(true)
@@ -181,6 +190,11 @@ describe('browser-free SynthID HTTP client', () => {
     const bytes = Buffer.from([0, 0, 0, 0x18, ...Buffer.from('ftypisom'), 0, 0, 2, 0, ...Buffer.from('isomiso2')])
     expect(await quick.detect({ data: Uint8Array.from(bytes).buffer, type: 'video/mp4' })).toMatchObject({ status: 'detected' })
   }, 15_000)
+
+  it('reports detect HTTP 400 as a protocol response mismatch instead of a bad image', async () => {
+    fixture.detection = { status: 400, body: Buffer.from(')]}\'\n\n[["er",null,null,null,null,400,null,null,null,3]]') }
+    await expect(client.detect(image())).rejects.toMatchObject({ kind: 'response', code: 400 })
+  })
 
   it('keeps permission refusal distinct from watermark absence and does not retry it', async () => {
     fixture.detection = rpc(null, 7)

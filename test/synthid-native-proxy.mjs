@@ -90,7 +90,7 @@ function fixtureHtml() {
     + 'document.querySelector("input").onchange=async e=>{window.fileEvents.push([e.type,e.isTrusted]);const file=e.target.files[0];'
     + 'await fetch("/upload",{method:"POST",headers:{"x-normal-button":String(window.clicked===true),"x-file-name":file.name,"x-file-events":JSON.stringify(window.fileEvents)'
     + '},body:file});'
-    + 'await fetch("/_/WatermarkApp/data/batchexecute?rpcids=TZRKo",{method:"POST",body:new URLSearchParams({"f.req":JSON.stringify([[["TZRKo","synthetic-native-upload",null,"generic"]]])})});};'
+    + 'await fetch("/_/WatermarkApp/data/batchexecute?rpcids=vZ4jac",{method:"POST",body:new URLSearchParams({"f.req":JSON.stringify([[["vZ4jac","synthetic-native-upload",null,"generic"]]])})});};'
     + 'const worker=new SharedWorker("/native-shared-worker.js");'
     + 'worker.port.onmessage=e=>fetch("/worker-report",{method:"POST",body:e.data});worker.port.start();'
     + '</script>'
@@ -165,9 +165,9 @@ async function nativeScenario(authenticated) {
     if (target.pathname.endsWith('/batchexecute')) {
       assert.equal(request.method, 'POST')
       const batches = JSON.parse(new URLSearchParams((await body(request)).toString()).get('f.req'))
-      assert.equal(batches[0][0][0], 'TZRKo')
+      assert.equal(batches[0][0][0], 'vZ4jac')
       const result = []; result[4] = [[2]]
-      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify([['wrb.fr', 'TZRKo', JSON.stringify(result)]]))
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify([['wrb.fr', 'vZ4jac', JSON.stringify([result])]]))
       return
     }
     response.writeHead(404).end()

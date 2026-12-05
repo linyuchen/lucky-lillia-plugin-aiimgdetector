@@ -1,4 +1,4 @@
-/** Image-only decoding of synthid.com's TZRKo response. Protocol reference: docs/synthid.md. */
+/** Image and video decoding of synthid.com's vZ4jac response. Protocol reference: docs/synthid.md. */
 export type SynthIdResult =
   | { status: 'detected'; source?: string; confidence?: 'very-high' | 'high' | 'medium' }
   | { status: 'not_detected' }
@@ -104,7 +104,7 @@ export function parseSynthIdResponse(text: string): SynthIdResult {
   // after our complete RPC frame so a footer cannot mask a real auth result.
   let frame: unknown[] | undefined
   for (const value of frames(text)) {
-    if (Array.isArray(value) && value[0] === 'wrb.fr' && value[1] === 'TZRKo') { frame = value; break }
+    if (Array.isArray(value) && value[0] === 'wrb.fr' && value[1] === 'vZ4jac') { frame = value; break }
   }
   if (!frame) return invalid()
   if (frame[2] === null) {
@@ -117,7 +117,9 @@ export function parseSynthIdResponse(text: string): SynthIdResult {
     throw new SynthIdError(kind, `SynthID RPC failed (${code ?? 'unknown'})`, code, retryAfterSeconds)
   }
   if (typeof frame[2] !== 'string') return invalid()
-  const payload = json(frame[2])
+  const outer = json(frame[2])
+  if (!Array.isArray(outer)) return invalid()
+  const payload = outer[0]
   if (!Array.isArray(payload)) return invalid()
   if (Array.isArray(payload[6]) && payload[6].length) {
     const quota = payload[6][0]
@@ -153,12 +155,14 @@ export function formatSynthId(result: Exclude<SynthIdResult, { status: 'quota_ex
       1: `${noun}为空`,
       2: `${noun}分辨率过低`,
       3: `${noun}细节不足`,
+      4: `${noun}帧率过低`,
       5: `${noun}质量过低`,
       6: `${noun}可能经过修改，或只在局部使用了 AI`,
+      7: `${noun}时长过长`,
     }
     return `无法判断是否为 AI 生成：${reasons[result.reason ?? 0] ?? '没有足够的信息'}。`
   }
-  const sources: Record<string, string> = { google: 'Google', openai: 'OpenAI', nvidia: 'NVIDIA', kakao: 'Kakao' }
+  const sources: Record<string, string> = { apple: 'Apple', google: 'Google', heygen: 'HeyGen', kakao: 'Kakao', nvidia: 'NVIDIA', openai: 'OpenAI' }
   const source = result.source && (Object.hasOwn(sources, result.source.toLowerCase()) ? sources[result.source.toLowerCase()] : result.source)
   return `${noun}是 ${source || 'AI'} 生成`
 }

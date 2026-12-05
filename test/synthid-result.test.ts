@@ -55,7 +55,7 @@ describe('SynthID RPC status classification', () => {
     `;${type} quota exceeded for user private-user-id and modality image. Please wait for ${duration};`
   const failure = (code: number, message: unknown): SynthIdError => {
     try {
-      parseSynthIdResponse(frame([['wrb.fr', 'TZRKo', null, null, null, [code, message], 'generic']]))
+      parseSynthIdResponse(frame([['wrb.fr', 'vZ4jac', null, null, null, [code, message], 'generic']]))
     } catch (error) {
       if (error instanceof SynthIdError) return error
       throw error
@@ -111,27 +111,27 @@ describe('SynthID wire results', () => {
 
   it('accepts the website framing that counts the separator newline, including telemetry in the same chunk', () => {
     const body = ")]}'\n\n" + countedSeparatorFrame([
-      ['wrb.fr', 'TZRKo', JSON.stringify([null, null, null, null, [[2]]]), null, null, null, 'generic'],
+      ['wrb.fr', 'vZ4jac', JSON.stringify([[null, null, null, null, [[2]]], [2]]), null, null, null, 'generic'],
       ['di', 273], ['af.httprm', 272, 123456789, 2],
     ]) + countedSeparatorFrame([['e', 4, null, null, 166]])
     expect(parseSynthIdResponse(body)).toEqual({ status: 'not_detected' })
   })
 
   it('reads a permission error with the counted separator framing', () => {
-    const body = ")]}'\n\n" + countedSeparatorFrame([['wrb.fr', 'TZRKo', null, null, null, [7], 'generic']])
+    const body = ")]}'\n\n" + countedSeparatorFrame([['wrb.fr', 'vZ4jac', null, null, null, [7], 'generic']])
     expect(() => parseSynthIdResponse(body)).toThrow(expect.objectContaining({ kind: 'permission', code: 7 }))
   })
 
   it('counts UTF-8 bytes with both framing conventions in one response', () => {
     const body = ")]}'\n\n" + countedSeparatorFrame([['wrb.fr', 'OtherRpc', '[]']])
       + frame([['di', 42]]) + countedSeparatorFrame([
-        ['wrb.fr', 'TZRKo', JSON.stringify([null, null, null, null, [[3, null, null, null, null, null, null, null, null, null, 2, '合作方']]])],
+        ['wrb.fr', 'vZ4jac', JSON.stringify([[null, null, null, null, [[3, null, null, null, null, null, null, null, null, null, 2, '合作方']]]])],
       ])
     expect(parseSynthIdResponse(body)).toMatchObject({ status: 'detected', source: '合作方' })
   })
 
   it('rejects a counted separator frame with truncated JSON', () => {
-    const body = countedSeparatorFrame([['wrb.fr', 'TZRKo', JSON.stringify([null, null, null, null, [[2]]])]])
+    const body = countedSeparatorFrame([['wrb.fr', 'vZ4jac', JSON.stringify([[null, null, null, null, [[2]]]])]])
     expect(() => parseSynthIdResponse(body.slice(0, -3))).toThrow('unrecognized response')
   })
 
@@ -139,7 +139,7 @@ describe('SynthID wire results', () => {
     const body = rpc(null, 7).body!.toString() + '25' + String.fromCharCode(10) + '[[' + '"e",4,null,null,138]]'
     expect(() => parseSynthIdResponse(body)).toThrow(expect.objectContaining({ kind: 'permission', code: 7 }))
   })
-  it.each([[1, null, 'google'], [2, 'openai', 'openai'], [2, 'nvidia', 'nvidia'], [2, 'kakao', 'kakao']])('reads provider %s / %s', (code, partner, source) => {
+  it.each([[1, null, 'google'], [2, 'openai', 'openai'], [2, 'nvidia', 'nvidia'], [2, 'kakao', 'kakao'], [2, 'apple', 'apple'], [2, 'heygen', 'heygen']])('reads provider %s / %s', (code, partner, source) => {
     expect(parseSynthIdResponse(imageResult(3, code as number, partner as string | null).body!.toString())).toEqual({
       status: 'detected', source, confidence: 'high',
     })
@@ -152,14 +152,14 @@ describe('SynthID wire results', () => {
   })
 
   it('also accepts an unframed response and leaves unknown sources unknown', () => {
-    const body = JSON.stringify([['wrb.fr', 'TZRKo', JSON.stringify([null, null, null, null, [[3]]])]])
+    const body = JSON.stringify([['wrb.fr', 'vZ4jac', JSON.stringify([[null, null, null, null, [[3]]]])]])
     const result = parseSynthIdResponse(body)
     expect(result).toEqual({ status: 'detected', source: undefined, confidence: undefined })
     expect(formatSynthId(result as Extract<typeof result, { status: 'detected' }>)).toBe('图片是 AI 生成')
   })
 
   it('does not turn a false-positive metric into an AI probability', () => {
-    const body = rpc([null, null, null, null, [[3, null, null, 0.00001, null, null, null, null, null, null, 1]]]).body!.toString()
+    const body = rpc([[null, null, null, null, [[3, null, null, 0.00001, null, null, null, null, null, null, 1]]]]).body!.toString()
     const result = parseSynthIdResponse(body)
     expect(result).toMatchObject({ status: 'detected', confidence: undefined })
     if (result.status === 'detected') expect(formatSynthId(result)).not.toContain('%')
@@ -170,10 +170,12 @@ describe('SynthID wire results', () => {
     const result = parseSynthIdResponse(imageResult(1, 1, null, 2).body!.toString())
     expect(result).toEqual({ status: 'uncertain', reason: 2 })
     if (result.status === 'uncertain') expect(formatSynthId(result)).toBe('无法判断是否为 AI 生成：图片分辨率过低。')
+    expect(formatSynthId({ status: 'uncertain', reason: 4 }, '视频')).toBe('无法判断是否为 AI 生成：视频帧率过低。')
+    expect(formatSynthId({ status: 'uncertain', reason: 7 }, '视频')).toBe('无法判断是否为 AI 生成：视频时长过长。')
   })
 
   it('reads quota backoff, including protobuf duration strings and nanoseconds', () => {
-    const body = rpc([null, null, null, null, null, null, [[null, null, 1, ['12', 500000000]]]]).body!.toString()
+    const body = rpc([[null, null, null, null, null, null, [[null, null, 1, ['12', 500000000]]]]]).body!.toString()
     expect(parseSynthIdResponse(body)).toEqual({ status: 'quota_exceeded', retryAfterSeconds: 13 })
   })
 
@@ -190,9 +192,10 @@ describe('SynthID wire results', () => {
     '<html>Sign in</html>',
     ")]}'\n999999\n[]",
     rpc({ error: 'changed schema' }).body!.toString(),
-    rpc([null, null, null, null, []]).body!.toString(),
+    rpc([null, null, null, null, [[2]]]).body!.toString(),
+    rpc([[null, null, null, null, []]]).body!.toString(),
     imageResult(99).body!.toString(),
-    rpc([null, null, null, null, null, null, [[null, null, 1, ['bad']]]]).body!.toString(),
+    rpc([[null, null, null, null, null, null, [[null, null, 1, ['bad']]]]]).body!.toString(),
   ])('rejects a missing or malformed result instead of reporting an unmarked image', body => {
     expect(() => parseSynthIdResponse(body)).toThrow(SynthIdError)
     expect(() => parseSynthIdResponse(body)).toThrow('unrecognized response')

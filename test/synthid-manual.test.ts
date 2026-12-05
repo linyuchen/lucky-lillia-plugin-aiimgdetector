@@ -104,10 +104,10 @@ describe('SynthID manual credential HTTP client', () => {
     expect(upload.headers['push-filename']).toBe(start.headers['push-filename'])
     expect(upload.headers['x-goog-upload-offset']).toBe('0')
     const query = new URL(detect.path, fake.url).searchParams
-    expect(Object.fromEntries(query)).toEqual({ rpcids: 'TZRKo', 'source-path': '/image-detection', hl: 'en-US', rt: 'c' })
+    expect(Object.fromEntries(query)).toEqual({ rpcids: 'vZ4jac', 'source-path': '/image-detection', hl: 'en-US', rt: 'c' })
     const envelope = JSON.parse(new URLSearchParams(detect.raw.toString()).get('f.req')!)
-    expect(envelope[0][0][0]).toBe('TZRKo')
-    expect(JSON.parse(envelope[0][0][1])).toEqual([null, [[['image/png', null, null, null, null, null, '/synthid-demo-drop-zone/ttl_1d/' + fixture.config.pushFilename]]], 0])
+    expect(envelope[0][0][0]).toBe('vZ4jac')
+    expect(JSON.parse(envelope[0][0][1])).toEqual([[null, [[['image/png', null, null, null, null, null, '/synthid-demo-drop-zone/ttl_1d/' + fixture.config.pushFilename]]], 0]])
     expect(JSON.parse(detect.headers['x-goog-ext-525006476-jspb'] as string)).toEqual([
       (fixture.auth.json as any).id_token, null, null, null, null, fixture.config.bgToken,
     ])
@@ -215,7 +215,7 @@ describe('SynthID manual credential HTTP client', () => {
 
   it('honors quota backoff across instances and resumes after the cooldown', async () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
-    fixture.detection = rpc([null, null, null, null, null, null, [[null, null, 1, [5, 0]]]])
+    fixture.detection = rpc([[null, null, null, null, null, null, [[null, null, 1, [5, 0]]]]])
     expect(await client.detect(image())).toEqual({ status: 'quota_exceeded', retryAfterSeconds: 5 })
     const other = new SynthIdClient(app.ctx, fixture.config)
     await expect(other.detect(image())).rejects.toMatchObject({ kind: 'rate-limit', retryAfterSeconds: 5 })
