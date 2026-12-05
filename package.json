@@ -1,6 +1,6 @@
 {
   "name": "@luckylillia-dev/plugin-aiimgdetector",
-  "version": "1.0.5",
+  "version": "1.1.0",
   "description": "Checks AI image and video provenance through OpenAI, optional SynthID detection, and a vision model",
   "author": "linyuchen",
   "repository": {
