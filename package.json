@@ -80,6 +80,9 @@
         "ai",
         "http",
         "commands"
+      ],
+      "optional": [
+        "tools"
       ]
     }
   }

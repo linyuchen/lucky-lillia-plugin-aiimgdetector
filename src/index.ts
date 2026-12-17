@@ -5,6 +5,7 @@ import { checkProvenance, provenanceService } from './provenance.js'
 import { SynthIdClient, handleSynthId, type SynthIdConfig } from './synthid.js'
 import { describeSynthIdFailure, formatSynthId, SynthIdError } from './synthid-result.js'
 import { describeManualSynthIdFailure, ManualSynthIdError } from './synthid-manual.js'
+import { registerDetectTool } from './tools.js'
 import { judgeByVision, VisionResult } from './vision.js'
 
 export const name = 'aiimgdetector'
@@ -163,6 +164,9 @@ export function apply(ctx: Context, config: Config) {
       : '没有可用于水印检测的 OpenAI 官方服务，请在 AI 服务中添加，或打开看图判断。'
     return '还没有打开任何检测，请在 aiimgdetector 插件的设置里打开。'
   }
+
+  // AI tool for the Harness plugin, when it is installed: the same checks as the command
+  registerDetectTool(ctx, verdict, () => active)
 
   if (!trigger) return
   ctx.command(trigger, '检测图片或视频是否由 AI 生成').action(async ({ session, next }) => {
