@@ -5,6 +5,7 @@ import { checkProvenance, provenanceService } from './provenance.js'
 import { SynthIdClient, handleSynthId, type SynthIdConfig } from './synthid.js'
 import { describeSynthIdFailure, formatSynthId, SynthIdError } from './synthid-result.js'
 import { describeManualSynthIdFailure, ManualSynthIdError } from './synthid-manual.js'
+import { handleTestDetect } from './test-detect.js'
 import { registerDetectTool } from './tools.js'
 import { judgeByVision, VisionResult } from './vision.js'
 
@@ -84,13 +85,16 @@ export function apply(ctx: Context, config: Config) {
   const lastCheck = new Map<string, number>()
   // Login is available before enabling detection; saving a config must not lose the browser session.
   const synthid = new SynthIdClient(ctx, config.synthid || { timeout: 30_000 })
+  let active = true
+  ctx.effect(() => () => { active = false })
   ctx.inject(['webuiServer'], (ctx) => {
     // SDK contract: private /api routes run after the host's WebUI password
     // authentication. This is management access, not a QQ message role check.
     ctx.webuiServer.route('/api/aiimgdetector/synthid', { fetch: request => handleSynthId(synthid, request) }, { public: false })
+    ctx.webuiServer.route('/api/aiimgdetector/test', {
+      fetch: request => handleTestDetect({ ctx, synthid, getConfig: () => config, isActive: () => active, describeFailure }, request),
+    }, { public: false })
   })
-  let active = true
-  ctx.effect(() => () => { active = false })
   ctx.on('internal/update', (next: Config, restart) => {
     if (next.trigger.trim() !== trigger) return restart()
     synthid.update(next.synthid || { timeout: 30_000 })

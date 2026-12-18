@@ -52,6 +52,14 @@ function videoType(bytes: Uint8Array): string | undefined {
   if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'video/webm'
 }
 
+/** Identify an image or video from its file header bytes, ignoring any claimed MIME type. */
+export function detectMediaType(bytes: Uint8Array): { kind: MediaKind; type: string } | undefined {
+  const image = imageType(bytes)
+  if (image) return { kind: 'image', type: image }
+  const video = videoType(bytes)
+  if (video) return { kind: 'video', type: video }
+}
+
 /** A file's address as the bot's own API gave it, not one from a message: QQ's file servers have no fixed hosts */
 function fileUrl(input: string): URL {
   let url: URL

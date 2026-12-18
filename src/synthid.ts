@@ -417,31 +417,41 @@ export class SynthIdClient {
     })
   }
 
-  async detect(image: Image): Promise<SynthIdResult> {
+  async detect(image: Image, override?: { timeout?: number; refreshToken?: string }): Promise<SynthIdResult> {
     if (this.disposed) throw cancelled()
     const mime = image.type.split(';')[0].trim().toLowerCase()
     const kind = mime.startsWith('video/') ? 'video' : 'image'
     if (!supported.test(mime) || !image.data.byteLength || image.data.byteLength > MAX_SIZE[kind]) {
       throw new SynthIdError('request', `SynthID needs a supported ${kind} of at most ${MAX_SIZE[kind] / 1024 / 1024} MB`)
     }
+    const customToken = typeof override?.refreshToken === 'string' ? override.refreshToken.trim() : ''
+    if (customToken && !/^[\x21-\x7e]+$/.test(customToken)) {
+      throw new SynthIdError('config', 'SynthID login credential or timeout is invalid')
+    }
+    const customTimeout = override?.timeout
+    if (customTimeout !== undefined && (!Number.isInteger(customTimeout) || customTimeout < 1000 || customTimeout > 120_000)) {
+      throw new SynthIdError('config', 'SynthID login credential or timeout is invalid')
+    }
     // Snapshot before either context initialization or the shared queue waits.
     // An update affects only subsequent requests, including credential identity.
     const settings = this.current
+    const timeout = customTimeout ?? settings.timeout
+    const useOverride = Boolean(customToken) || timeout !== settings.timeout
     let fallback: SynthIdClient['current'] | undefined
     settings.users++
     try {
       await settings.scope
       if (this.disposed) throw cancelled()
       return await (await this.session()).detect({ ...image, type: mime }, this.abort.signal, async saved => {
-        if (!settings.http) {
-          if (!saved?.refreshToken) throw new SynthIdError('auth', 'SynthID needs a login credential (refresh_token)')
-          fallback = { timeout: settings.timeout, users: 1 }
-          this.configurations.add(fallback)
-          this.createHttp(fallback, saved.refreshToken)
-          await fallback.scope
-          return fallback.http!
-        }
-        return settings.http!
+        if (!useOverride && settings.http) return settings.http
+        const token = customToken || settings.credentials?.refreshToken || saved?.refreshToken
+        if (!token) throw new SynthIdError('auth', 'SynthID needs a login credential (refresh_token)')
+        fallback = { timeout, users: 1 }
+        this.configurations.add(fallback)
+        this.createHttp(fallback, token)
+        await fallback.scope
+        if (!fallback.http) throw new SynthIdError('config', 'SynthID login credential or timeout is invalid')
+        return fallback.http
       })
     } finally {
       if (fallback) { fallback.users--; await this.retire(fallback) }

@@ -232,6 +232,13 @@ describe('SynthID authenticated WebUI API', () => {
     expect((await handleSynthId(client, request('unknown'))).status).toBe(404)
     expect((await handleSynthId(client, new Request('http://localhost/other/status'))).status).toBe(404)
   })
+  it('supports one-off credential and timeout overrides for settings tests', async () => {
+    const dispose = vi.spyOn(HttpSynthIdClient.prototype, 'dispose')
+    expect(await client.detect(image(), { timeout: 2500, refreshToken: 'temporary-refresh' })).toEqual(found)
+    expect(dispose).toHaveBeenCalledTimes(1)
+    await expect(client.detect(image(), { refreshToken: 'bad token with spaces' })).rejects.toMatchObject({ kind: 'config' })
+    await expect(client.detect(image(), { timeout: 500 })).rejects.toMatchObject({ kind: 'config' })
+  })
   it('returns conflicts and sanitized errors', async () => {
     vi.spyOn(client, 'logout').mockRejectedValue(new SynthIdError('busy', 'PRIVATE_DETAILS'))
     const busy = await handleSynthId(client, request('logout', 'POST'))
