@@ -181,7 +181,15 @@ export class HttpSynthIdClient {
     headers.set('accept-language', 'en-US,en;q=0.9')
     headers.delete('content-length')
     let response: Response
-    try { response = await this.ctx.http.fetch(url, { ...init, headers, signal, redirect: 'error' }) }
+    try {
+      response = await this.ctx.std.http(url, {
+        method: init.method,
+        headers: Object.fromEntries(headers.entries()),
+        data: init.body ?? undefined,
+        signal,
+        redirect: 'error',
+      })
+    }
     catch (error) {
       if (signal.aborted) throw failure(undefined, signal)
       // The code only: the message may name the proxy, credentials included

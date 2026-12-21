@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createTestApp, type TestApp } from '@luckylillia/plugin-sdk/testing'
+import { createTestApp, type TestApp } from '@luckylillia-dev/plugin-sdk/testing'
 import { download } from '../src/image.js'
-import { PNG } from './fakeAi.js'
+import { mockStdHttp, PNG } from './fakeAi.js'
 
 let app: TestApp
-beforeEach(async () => { app = await createTestApp() })
+let httpSpy: ReturnType<typeof mockStdHttp>
+beforeEach(async () => {
+  app = await createTestApp()
+  httpSpy = mockStdHttp(app, () => Promise.reject(Error('unmocked request')))
+})
 afterEach(async () => { await app.dispose(); vi.restoreAllMocks() })
 
 describe('message image download boundary', () => {
@@ -17,24 +21,25 @@ describe('message image download boundary', () => {
     'file:///C:/secret.png', 'data:image/png;base64,c2VjcmV0', 'ftp://gchat.qpic.cn/image.png',
     '//gchat.qpic.cn/image.png', 'https://gchat.qpic.cn./image.png',
   ])('refuses %s before making any request', async url => {
-    const fetch = vi.spyOn(app.ctx.http, 'fetch').mockRejectedValue(Error('must not connect'))
+    const fetch = httpSpy.mockRejectedValue(Error('must not connect'))
     await expect(download(app.ctx, url)).rejects.toThrow('unsupported image URL')
     expect(fetch).not.toHaveBeenCalled()
   })
 
   it('upgrades QQ CDN URLs to HTTPS and preserves signed queries without allowing redirects', async () => {
-    const fetch = vi.spyOn(app.ctx.http, 'fetch').mockResolvedValue(new Response(Uint8Array.from(PNG), {
+    const fetch = httpSpy.mockResolvedValue(new Response(Uint8Array.from(PNG), {
       headers: { 'content-type': 'application/octet-stream' },
     }))
     const result = await download(app.ctx, 'http://gchat.qpic.cn/image.png?key=signed%2Bvalue#ignored')
     expect(result).toEqual({ data: Uint8Array.from(PNG).buffer, type: 'image/png' })
     expect(fetch).toHaveBeenCalledWith('https://gchat.qpic.cn/image.png?key=signed%2Bvalue',
-      expect.objectContaining({ redirect: 'error', credentials: 'omit', signal: expect.any(AbortSignal) }),
-      expect.objectContaining({ proxyAgent: '' }))
+      expect.objectContaining({ redirect: 'error', signal: expect.any(AbortSignal) }),
+      expect.objectContaining({ proxyAgent: '' }),
+      expect.any(Function))
   })
 
   it.each([301, 302, 307, 308])('does not follow a %s response pointing at an internal address', async status => {
-    const fetch = vi.spyOn(app.ctx.http, 'fetch').mockResolvedValue(new Response(null, {
+    const fetch = httpSpy.mockResolvedValue(new Response(null, {
       status, headers: { location: 'http://127.0.0.1/private' },
     }))
     await expect(download(app.ctx, 'https://gchat.qpic.cn/image.png')).rejects.toThrow()
@@ -43,7 +48,7 @@ describe('message image download boundary', () => {
   })
 
   it('rejects non-image response bytes even when the server calls them an image', async () => {
-    vi.spyOn(app.ctx.http, 'fetch').mockResolvedValue(new Response('PRIVATE-NON-IMAGE-RESPONSE', {
+    httpSpy.mockResolvedValue(new Response('PRIVATE-NON-IMAGE-RESPONSE', {
       headers: { 'content-type': 'image/png' },
     }))
     await expect(download(app.ctx, 'https://gchat.qpic.cn/image.png')).rejects.toThrow('not a supported image')
@@ -52,7 +57,7 @@ describe('message image download boundary', () => {
   it('cancels oversized bodies before reading them when Content-Length is known', async () => {
     const cancel = vi.fn()
     const body = new ReadableStream({ cancel })
-    vi.spyOn(app.ctx.http, 'fetch').mockResolvedValue(new Response(body, {
+    httpSpy.mockResolvedValue(new Response(body, {
       headers: { 'content-length': String(20 * 1024 * 1024 + 1) },
     }))
     await expect(download(app.ctx, 'https://gchat.qpic.cn/image.png')).rejects.toThrow('20 MB')
@@ -62,7 +67,7 @@ describe('message image download boundary', () => {
   it('enforces the limit while streaming even when Content-Length is absent', async () => {
     const cancel = vi.fn(), chunk = new Uint8Array(1024 * 1024)
     const body = new ReadableStream({ pull(controller) { controller.enqueue(chunk) }, cancel })
-    vi.spyOn(app.ctx.http, 'fetch').mockResolvedValue(new Response(body))
+    httpSpy.mockResolvedValue(new Response(body))
     await expect(download(app.ctx, 'https://gchat.qpic.cn/image.png')).rejects.toThrow('20 MB')
     expect(cancel).toHaveBeenCalledOnce()
   })

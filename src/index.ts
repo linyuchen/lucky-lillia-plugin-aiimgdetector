@@ -10,7 +10,7 @@ import { registerDetectTool } from './tools.js'
 import { judgeByVision, VisionResult } from './vision.js'
 
 export const name = 'aiimgdetector'
-export const inject = ['bots', 'ai', 'http', 'commands']
+export const inject = ['bots', 'ai', 'std:http', 'commands']
 
 export interface Config {
   trigger: string

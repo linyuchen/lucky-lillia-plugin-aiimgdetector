@@ -295,8 +295,12 @@ export class ManualSynthIdClient {
     const signal = AbortSignal.any([timeout, this.abort.signal])
     try {
       signal.throwIfAborted()
-      const response = await this.ctx.http.fetch(url, {
-        ...init, method: 'POST', headers: { ...WEB_HEADERS, ...init.headers }, signal, redirect: 'error',
+      const response = await this.ctx.std.http(url, {
+        method: 'POST',
+        data: init.body,
+        headers: { ...WEB_HEADERS, ...init.headers },
+        signal,
+        redirect: 'error',
       })
       if (!response.ok) {
         await response.body?.cancel()

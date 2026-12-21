@@ -6,7 +6,7 @@ import { SynthIdClient, handleSynthId } from '../src/synthid.js'
 import { HttpSynthIdClient } from '../src/synthid-http.js'
 import { launchSynthIdBrowser } from '../src/synthid-browser.js'
 import { SynthIdError, type SynthIdResult } from '../src/synthid-result.js'
-import { PNG } from './fakeAi.js'
+import { mockStdHttp, PNG } from './fakeAi.js'
 
 vi.mock('../src/synthid-browser.js', () => ({ launchSynthIdBrowser: vi.fn() }))
 let app: TestApp, client: SynthIdClient
@@ -33,10 +33,11 @@ async function loggedIn(browser = fakeBrowser()) {
   await vi.waitFor(() => expect(browser.close).toHaveBeenCalledOnce())
   return browser
 }
+let httpSpy: ReturnType<typeof mockStdHttp>
 beforeEach(async () => {
   app = await createTestApp()
   vi.mocked(launchSynthIdBrowser).mockImplementation(async () => fakeBrowser())
-  vi.spyOn(app.ctx.http, 'fetch').mockRejectedValue(Error('Network is forbidden in session tests'))
+  httpSpy = mockStdHttp(app, () => Promise.reject(Error('Network is forbidden in session tests')))
   vi.spyOn(HttpSynthIdClient.prototype, 'detect').mockResolvedValue(found)
   client = new SynthIdClient(app.ctx, config)
 })
@@ -54,7 +55,7 @@ describe('SynthID login and HTTP routing', () => {
     client.update({ ...config, credentials: { ...credentials, pushFilename: 'invalid-old-path', bgToken: 'invalid-old-token' } })
     expect(await client.detect(image())).toEqual(found)
     expect(launchSynthIdBrowser).not.toHaveBeenCalled()
-    expect(app.ctx.http.fetch).not.toHaveBeenCalled()
+    expect(httpSpy).not.toHaveBeenCalled()
   })
   it('waits for Google login and terms, captures only the login secret, then closes the window', async () => {
     const browser = fakeBrowser(); browser.info.accepted = false

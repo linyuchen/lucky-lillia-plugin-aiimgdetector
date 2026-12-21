@@ -4,7 +4,7 @@ import * as Provider from '@luckylillia-dev/plugin-aiprovider'
 import * as AiImgDetector from '../src/index.js'
 import { SynthIdClient } from '../src/synthid.js'
 import { SynthIdError } from '../src/synthid-result.js'
-import { completion, FakeAnswer, FakeCall, PNG, startFakeAi } from './fakeAi.js'
+import { completion, FakeAnswer, FakeCall, mockStdHttp, PNG, startFakeAi } from './fakeAi.js'
 
 const MP4 = Buffer.from([0, 0, 0, 0x18, ...Buffer.from('ftypisom'), 0, 0, 2, 0, ...Buffer.from('isomiso2'), 0, 0, 0, 8, ...Buffer.from('free')])
 
@@ -24,17 +24,16 @@ function route(call: FakeCall): FakeAnswer | undefined {
 }
 
 async function setup(config: Partial<AiImgDetector.Config> = {}, extraAis: Partial<Provider.AiConfig>[] = [], emptyServices = false) {
-  const fetch = app.ctx.http.fetch.bind(app.ctx.http)
-  vi.spyOn(app.ctx.http, 'fetch').mockImplementation((url, init, options) => {
-    const requested = String(url)
+  mockStdHttp(app, (requested, init, _options, realFetch) => {
     const local = requested.startsWith('https://api.openai.com/v1/')
       ? fake.url + '/openai/v1/' + requested.slice('https://api.openai.com/v1/'.length)
       : requested
     if (!String(local).startsWith(fake.url + '/')) throw new Error('unexpected external request in test')
-    return fetch(local, init, options)
+    return realFetch(local, init)
   })
   registeredRoutes = []
-  app.ctx.provide('webuiServer', {
+  app.ctx.provide('webuiServer')
+  app.ctx.set('webuiServer', {
     route: (prefix: string, handler: { fetch: typeof testFetch }, options?: { public?: boolean }) => {
       registeredRoutes.push({ prefix, options })
       if (prefix === '/api/aiimgdetector/test') testFetch = handler.fetch
@@ -50,9 +49,10 @@ async function setup(config: Partial<AiImgDetector.Config> = {}, extraAis: Parti
     default: 'Vision',
   })
   await vi.waitFor(() => expect(app.ctx.get('ai')).toBeTruthy())
-  const fiber = await app.ctx.plugin(AiImgDetector, { cooldown: 0, provenance: { ai: '' }, synthid: false, vision: { ai: '', model: '' }, ...config })
+  const rawFiber = app.ctx.use(AiImgDetector, { cooldown: 0, provenance: { ai: '' }, synthid: false, vision: { ai: '', model: '' }, ...config })
+  await rawFiber
   await vi.waitFor(() => expect(testFetch).toBeTypeOf('function'))
-  return fiber
+  return { dispose: rawFiber.dispose.bind(rawFiber), update: rawFiber.update.bind(rawFiber) }
 }
 
 function makeForm(fields: {

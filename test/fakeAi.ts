@@ -1,5 +1,24 @@
 import { createServer, IncomingHttpHeaders, Server } from 'node:http'
 import { AddressInfo, connect, Socket } from 'node:net'
+import { vi } from 'vitest'
+import type { TestApp } from '@luckylillia-dev/plugin-sdk/testing'
+
+export type StdHttpMockFn = (
+  url: string,
+  init: RequestInit,
+  config: Record<string, any>,
+  realFetch: (target: string | URL, nextInit?: RequestInit) => Promise<Response>,
+) => Promise<Response>
+
+export function mockStdHttp(app: TestApp, handler: StdHttpMockFn) {
+  const spy = vi.fn(handler)
+  app.ctx.on('http/fetch', (url, init, config) => {
+    const realFetch = (target: string | URL, nextInit: RequestInit = init) =>
+      (app.ctx.std.http.undici.fetch as unknown as (u: string | URL, i?: RequestInit) => Promise<Response>)(target, nextInit)
+    return spy(url.href, init, config as Record<string, any>, realFetch)
+  })
+  return spy
+}
 
 export interface FakeCall {
   method: string

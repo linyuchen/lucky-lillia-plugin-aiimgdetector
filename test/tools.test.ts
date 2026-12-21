@@ -1,18 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Service, type Context } from '@luckylillia-dev/plugin-sdk'
+import { Context, Service } from '@luckylillia-dev/plugin-sdk'
 import { createTestApp, type TestApp } from '@luckylillia-dev/plugin-sdk/testing'
 import { registerDetectTool } from '../src/tools.js'
+import { mockStdHttp } from './fakeAi.js'
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
 const MP4 = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 0])
 
 let app: TestApp
+let httpSpy: ReturnType<typeof mockStdHttp>
 let tools: Map<string, any>
 let active: boolean
 const verdict = vi.fn(async (media: { type: string }) => `${media.type} 未检测到 AI 水印`)
 
 beforeEach(async () => {
   app = await createTestApp()
+  const toolsKey = app.ctx[Context.isolate].tools
+  if (toolsKey) await app.ctx.reflect.store[toolsKey]?.ctx?.fiber?.dispose()
+  httpSpy = mockStdHttp(app, () => Promise.reject(Error('unmocked request')))
   tools = new Map()
   active = true
   verdict.mockClear()
@@ -31,18 +36,17 @@ async function provideTools() {
       return () => tools.delete(tool.name)
     }
   }
-  const fork = app.ctx.plugin(FakeTools)
+  const fork = app.ctx.use(FakeTools)
   await vi.waitFor(() => expect(tools.size).toBe(1))
-  return fork
+  return { dispose: fork.dispose.bind(fork) }
 }
 const run = (url: string, byOwner = false) => {
   const tool = tools.get('ai_image_detect')
   return tool.execute(tool.parameters({ url }), { session: { byOwner } })
 }
 const serve = (...bodies: Uint8Array[]) => {
-  const fetch = vi.spyOn(app.ctx.http, 'fetch')
-  for (const body of bodies) fetch.mockResolvedValueOnce(new Response(body))
-  return fetch
+  for (const body of bodies) httpSpy.mockResolvedValueOnce(new Response(body))
+  return httpSpy
 }
 
 describe('ai_image_detect', () => {
@@ -74,12 +78,12 @@ describe('ai_image_detect', () => {
 
   it('fails clearly when the download or the check fails, or the plugin stopped', async () => {
     await provideTools()
-    vi.spyOn(app.ctx.http, 'fetch').mockResolvedValue(new Response('nope', { status: 404 }))
+    httpSpy.mockResolvedValue(new Response('nope', { status: 404 }))
     expect(await run('https://gchat.qpic.cn/a.png')).toMatchObject({ isError: true, content: expect.stringContaining('下载失败') })
-    vi.mocked(app.ctx.http.fetch).mockResolvedValueOnce(new Response(PNG))
+    httpSpy.mockResolvedValueOnce(new Response(PNG))
     verdict.mockRejectedValueOnce(new Error('boom'))
     expect(await run('https://gchat.qpic.cn/a.png')).toMatchObject({ isError: true, content: '检测失败：boom' })
-    vi.mocked(app.ctx.http.fetch).mockResolvedValueOnce(new Response(PNG))
+    httpSpy.mockResolvedValueOnce(new Response(PNG))
     active = false
     expect(await run('https://gchat.qpic.cn/a.png')).toMatchObject({ isError: true, content: '插件已停用' })
   })

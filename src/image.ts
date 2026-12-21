@@ -76,9 +76,13 @@ export async function download(ctx: Context, url: string, kind: MediaKind = 'ima
   const max = MAX_SIZE[kind]
   const target = fromApi ? fileUrl(url) : mediaUrl(url)
   const timeout = kind === 'video' ? 120_000 : 30_000
-  const response = await ctx.http.fetch(target.href, {
-    redirect: fromApi ? 'follow' : 'error', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(timeout),
-  }, { timeout, proxyAgent: '' })
+  const response = await ctx.std.http(target.href, {
+    method: 'GET',
+    redirect: fromApi ? 'follow' : 'error',
+    signal: AbortSignal.timeout(timeout),
+    timeout,
+    proxyAgent: '',
+  })
   const length = response.headers.get('content-length')
   if (!response.ok || response.redirected && !fromApi || length !== null && Number(length) > max || !response.body) {
     await response.body?.cancel()

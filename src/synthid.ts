@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Context, Http } from '@luckylillia-dev/plugin-sdk'
 import { MAX_SIZE, type Image } from './image.js'
-import { launchSynthIdBrowser, type SynthIdBrowserSession } from './synthid-browser.js'
+import { launchSynthIdBrowser, type SynthIdBrowserHttp, type SynthIdBrowserSession } from './synthid-browser.js'
 import { HttpSynthIdClient, type HttpSynthIdOptions } from './synthid-http.js'
 import { describeSynthIdFailure, SynthIdError, type SynthIdResult } from './synthid-result.js'
 
@@ -121,7 +121,7 @@ class ManagedSession {
     const owner = [...this.owners].find(owner => !owner.disposed)
     if (!owner) throw cancelled()
     let proxy: string | undefined
-    try { proxy = typeof owner.http.proxy === 'function' ? owner.http.proxy('https://synthid.com') : undefined }
+    try { proxy = owner.resolveProxy('https://synthid.com') }
     catch { throw new SynthIdError('proxy', 'SynthID proxy settings could not be resolved') }
     if (this.browser && !this.browser.isClosed()) {
       if (proxy === this.browserProxy) return this.browser
@@ -129,11 +129,26 @@ class ManagedSession {
     }
     if (!this.launch) {
       // Use a live owner for every request even if the first entry was disposed.
-      const http = { fetch: (...args: Parameters<Http['fetch']>) => {
-        const owner = [...this.owners].find(owner => !owner.disposed)
-        if (!owner) return Promise.reject(cancelled())
-        return owner.http.fetch(...args)
-      }, ...(proxy === undefined ? {} : { proxy: () => proxy! }) }
+      const http: SynthIdBrowserHttp = {
+        fetch: (target, init, opts) => {
+          const active = [...this.owners].find(o => !o.disposed)
+          if (!active) return Promise.reject(cancelled())
+          const hdrs = init?.headers instanceof Headers
+            ? Object.fromEntries(init.headers.entries())
+            : Array.isArray(init?.headers)
+              ? Object.fromEntries(init.headers)
+              : (init?.headers as Record<string, string> | undefined)
+          return active.http(target, {
+            method: init?.method,
+            headers: hdrs,
+            data: init?.body ?? undefined,
+            redirect: init?.redirect,
+            signal: init?.signal ?? undefined,
+            timeout: opts?.timeout,
+          })
+        },
+        ...(proxy === undefined ? {} : { proxy: () => proxy! }),
+      }
       this.browserProxy = proxy
       this.browserAbort = new AbortController()
       this.launch = launchSynthIdBrowser({ profileDir: this.profile, headed, timeout, http, signal: this.browserAbort.signal })
@@ -322,7 +337,7 @@ export class SynthIdClient {
     timeout: number
     credentials?: SynthIdCredentials
     http?: HttpSynthIdClient
-    scope?: ReturnType<Context['plugin']>
+    scope?: ReturnType<Context['use']>
     users: number
     closing?: Promise<void>
   }
@@ -333,10 +348,16 @@ export class SynthIdClient {
   get disposed(): boolean { return this.abort.signal.aborted }
 
   constructor(private readonly ctx: Context, config: SynthIdConfig, options: SynthIdClientOptions = {}) {
-    this.http = ctx.http
+    this.http = ctx.std.http
     this.loadRuntime = options.loadRuntime
     this.update(config)
     ctx.effect(() => () => this.dispose())
+  }
+
+  resolveProxy(url: string): string | undefined {
+    const out = { url: '' }
+    const ret = this.ctx.bail('http/proxy' as never, new URL(url), out) as string | undefined
+    return ret ?? (out.url || undefined)
   }
 
   update(config: SynthIdConfig): void {
@@ -359,7 +380,7 @@ export class SynthIdClient {
   }
 
   private createHttp(settings: SynthIdClient['current'], refreshToken: string): void {
-    settings.scope = this.ctx.plugin({ inject: ['http'], apply: (ctx: Context) => {
+    settings.scope = this.ctx.use({ inject: ['std:http'], apply: (ctx: Context) => {
       settings.http = new HttpSynthIdClient(ctx, { refreshToken, timeout: settings.timeout, ...(this.loadRuntime ? { loadRuntime: this.loadRuntime } : {}) })
     } })
   }

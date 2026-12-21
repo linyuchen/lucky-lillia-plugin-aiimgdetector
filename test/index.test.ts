@@ -2,12 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { createTestApp, type TestApp } from '@luckylillia-dev/plugin-sdk/testing'
 import * as Provider from '@luckylillia-dev/plugin-aiprovider'
 import * as AiImgDetector from '../src/index.js'
-import { completion, FakeAnswer, FakeCall, PNG, startFakeAi } from './fakeAi.js'
+import { completion, FakeAnswer, FakeCall, mockStdHttp, PNG, startFakeAi } from './fakeAi.js'
 import { SynthIdClient } from '../src/synthid.js'
 import { SynthIdError } from '../src/synthid-result.js'
 import { ManualSynthIdError } from '../src/synthid-manual.js'
 
 let app: TestApp
+let httpSpy: ReturnType<typeof mockStdHttp>
 let fake: Awaited<ReturnType<typeof startFakeAi>>
 let provenance: FakeAnswer
 let vision: FakeAnswer
@@ -28,15 +29,13 @@ function route(call: FakeCall): FakeAnswer | undefined {
 
 async function setup(config: Partial<AiImgDetector.Config> = {}, defaultAi = 'Vision', official = true, extraAis: Partial<Provider.AiConfig>[] = [], emptyServices = false) {
   // Keep the real endpoint metadata, but route every official API request to the local fake.
-  const fetch = app.ctx.http.fetch.bind(app.ctx.http)
-  vi.spyOn(app.ctx.http, 'fetch').mockImplementation((url, init, options) => {
-    const requested = String(url)
+  httpSpy = mockStdHttp(app, (requested, init, _options, realFetch) => {
     const local = requested === 'https://gchat.qpic.cn/fixture.png' ? fake.url + '/img.png'
       : requested.startsWith('https://multimedia.nt.qq.com.cn/') ? fake.url + new URL(requested).pathname
       : requested.startsWith('https://api.openai.com/v1/')
         ? fake.url + '/openai/v1/' + requested.slice('https://api.openai.com/v1/'.length) : requested
     if (!String(local).startsWith(fake.url + '/')) throw new Error('unexpected external request in test')
-    return fetch(local, init, options)
+    return realFetch(local, init)
   })
   await app.ctx.plugin(Provider, {
     ais: emptyServices ? [] : [
@@ -47,7 +46,16 @@ async function setup(config: Partial<AiImgDetector.Config> = {}, defaultAi = 'Vi
     default: defaultAi,
   })
   await vi.waitFor(() => expect(app.ctx.get('ai')).toBeTruthy())
-  return app.ctx.plugin(AiImgDetector, { cooldown: 0, vision: { ai: '', model: '' }, ...config })
+  const rawFiber = app.ctx.use(AiImgDetector, { cooldown: 0, vision: { ai: '', model: '' }, ...config })
+  await rawFiber
+  return {
+    dispose: rawFiber.dispose.bind(rawFiber),
+    update: async (next: AiImgDetector.Config) => {
+      await rawFiber.update(next)
+      await rawFiber
+    },
+    getEffects: rawFiber.getEffects.bind(rawFiber),
+  }
 }
 
 const image = () => '<img src="https://gchat.qpic.cn/fixture.png"/>'
@@ -454,7 +462,8 @@ describe('configuration updates', () => {
       if (_prefix === '/api/aiimgdetector/synthid') fetch = handler.fetch
       return () => {}
     })
-    app.ctx.provide('webuiServer', { route })
+    app.ctx.provide('webuiServer')
+    app.ctx.set('webuiServer', { route })
     const status = vi.spyOn(SynthIdClient.prototype, 'status').mockResolvedValue({ state: 'ready', account: 'fixture@example.test' })
     const login = vi.spyOn(SynthIdClient.prototype, 'login').mockResolvedValue({ state: 'opening' })
     const fiber = await setup(detectionOnly)
@@ -575,14 +584,14 @@ describe('aiimgdetector files', () => {
   async function setupFiles(config: Partial<AiImgDetector.Config> = {}) {
     await setup(config)
     // Files come from QQ's file servers, whatever their host: route them to the fixtures
-    const fetch = vi.mocked(app.ctx.http.fetch).getMockImplementation()!
-    vi.mocked(app.ctx.http.fetch).mockImplementation((url, init, options) => {
+    const fetch = httpSpy.getMockImplementation()!
+    httpSpy.mockImplementation((url, init, options, realFetch) => {
       const parsed = new URL(String(url))
       if (parsed.hostname === 'ftn.example.invalid') {
         expect(init?.redirect).toBe('follow')
-        return fetch(fake.url + (parsed.pathname.includes('/clip/') ? '/clip.mp4' : '/img.png'), init, options)
+        return fetch(fake.url + (parsed.pathname.includes('/clip/') ? '/clip.mp4' : '/img.png'), init, options, realFetch)
       }
-      return fetch(url, init, options)
+      return fetch(url, init, options, realFetch)
     })
   }
 

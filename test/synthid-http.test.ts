@@ -2,25 +2,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTestApp, type TestApp } from '@luckylillia-dev/plugin-sdk/testing'
 import { HttpSynthIdClient } from '../src/synthid-http.js'
 import { SynthIdClient } from '../src/synthid.js'
-import { startFakeAi, PNG } from './fakeAi.js'
+import { mockStdHttp, startFakeAi, PNG } from './fakeAi.js'
 import { fakeLifecycle, fixtureRuntime, httpSynthIdFixture, redirectSynthIdHttp, jwt } from './fakeSynthidHttp.js'
 import { rpc } from './fakeSynthidManual.js'
 import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 
 let app: TestApp, fake: Awaited<ReturnType<typeof startFakeAi>>, fixture: ReturnType<typeof httpSynthIdFixture>
-let lifecycle: ReturnType<typeof fakeLifecycle>, client: HttpSynthIdClient
+let lifecycle: ReturnType<typeof fakeLifecycle>, client: HttpSynthIdClient, httpSpy: ReturnType<typeof mockStdHttp>
 const image = () => ({ data: Uint8Array.from(PNG).buffer, type: 'image/png' })
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(yes => { resolve = yes }); return { promise, resolve } }
 beforeEach(async () => {
   app = await createTestApp()
   fixture = httpSynthIdFixture()
   fake = await startFakeAi(call => fixture.route(call))
-  const fetch = app.ctx.http.fetch.bind(app.ctx.http)
-  vi.spyOn(app.ctx.http, 'fetch').mockImplementation((url, init) => {
+  httpSpy = mockStdHttp(app, (url, init, _cfg, realFetch) => {
     const local = redirectSynthIdHttp(url, fake.url)
     if (!String(local).startsWith(fake.url + '/')) throw Error('External request is forbidden in tests')
-    return fetch(local, init)
+    return realFetch(local, init)
   })
   lifecycle = fakeLifecycle()
   lifecycle.snapshot.mockImplementation(async blobref => ({ success: true, bgToken: '!fresh-' + blobref.split('/').at(-1), blobref }))
@@ -135,14 +134,14 @@ describe('browser-free SynthID HTTP client', () => {
 
   /** Make `ctx.http` fail to connect, as it does: an error with the code, the proxy address in the message */
   function dropConnections(matches: (url: string) => boolean, times: number, code = 'ECONNRESET') {
-    const fetch = vi.mocked(app.ctx.http.fetch).getMockImplementation()!
+    const fetch = httpSpy.getMockImplementation()!
     let dropped = 0
-    vi.mocked(app.ctx.http.fetch).mockImplementation((url, init, options) => {
+    httpSpy.mockImplementation((url, init, options, realFetch) => {
       if (dropped < times && matches(String(url))) {
         dropped++
         return Promise.reject(Object.assign(new Error('cannot reach upload: via http://user:secret@proxy.invalid'), { code }))
       }
-      return fetch(url, init, options)
+      return fetch(url, init, options, realFetch)
     })
     return () => dropped
   }
@@ -181,10 +180,10 @@ describe('browser-free SynthID HTTP client', () => {
   it('gives a video at least two minutes whatever the configured timeout', async () => {
     const quick = new HttpSynthIdClient(app.ctx, { refreshToken: fixture.config.refreshToken, timeout: 1000, loadRuntime: fixtureRuntime(lifecycle) })
     // Uploads that take longer than the configured second
-    const fetch = vi.mocked(app.ctx.http.fetch).getMockImplementation()!
-    vi.mocked(app.ctx.http.fetch).mockImplementation(async (url, init, options) => {
+    const fetch = httpSpy.getMockImplementation()!
+    httpSpy.mockImplementation(async (url, init, options, realFetch) => {
       if (isUpload(String(url))) await new Promise(resolve => setTimeout(resolve, 1200))
-      return fetch(url, init, options)
+      return fetch(url, init, options, realFetch)
     })
     await expect(quick.detect(image())).rejects.toMatchObject({ kind: 'timeout' })
     const bytes = Buffer.from([0, 0, 0, 0x18, ...Buffer.from('ftypisom'), 0, 0, 2, 0, ...Buffer.from('isomiso2')])

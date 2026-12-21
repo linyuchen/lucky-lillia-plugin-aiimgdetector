@@ -6,7 +6,6 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Browser, BrowserContext, Page } from 'playwright-core'
-import type { Http } from '@luckylillia-dev/plugin-sdk'
 import type { ManualSynthIdCredentials } from './synthid-manual.js'
 import { accountScript, refreshTokenScript } from './synthid-page.js'
 import { SynthIdError, type SynthIdNetworkCode } from './synthid-result.js'
@@ -29,11 +28,16 @@ export interface SynthIdBrowserSession {
   close(): Promise<void>
 }
 
+export interface SynthIdBrowserHttp {
+  fetch(url: string | URL, init?: RequestInit, options?: { timeout?: number }): Promise<Response>
+  proxy?(url: string | URL): string
+}
+
 export interface SynthIdBrowserOptions {
   profileDir: string
   headed: boolean
   timeout: number
-  http: Pick<Http, 'fetch'> & { proxy?(url: string | URL): string }
+  http: SynthIdBrowserHttp
   signal: AbortSignal
 }
 
@@ -119,7 +123,7 @@ function navigationFailure(error: unknown): SynthIdError | undefined {
 }
 
 /** Chromium retains its cookie jar and redirect rules; Node handles only one HTTP exchange at a time. */
-async function forward(event: PausedRequest, sessionId: string, send: CdpSend, http: Pick<Http, 'fetch'>, signal: AbortSignal, timeout: number, onNavigationFailure: (error: unknown) => void): Promise<void> {
+async function forward(event: PausedRequest, sessionId: string, send: CdpSend, http: Pick<SynthIdBrowserHttp, 'fetch'>, signal: AbortSignal, timeout: number, onNavigationFailure: (error: unknown) => void): Promise<void> {
   const { request, requestId } = event
   try {
     const url = new URL(request.url)
@@ -163,7 +167,7 @@ async function forward(event: PausedRequest, sessionId: string, send: CdpSend, h
  * Playwright route() deliberately lets redirected requests bypass its handler. CDP interception is
  * necessary for OAuth: attach before new pages/iframes execute, including the popup's first request.
  */
-async function forwardBrowser(endpoint: string, http: Pick<Http, 'fetch'>, signal: AbortSignal, timeout: number, onNavigationFailure: (error: unknown) => void, proxyCredentials?: ProxyCredentials): Promise<{ close(): void; shutdown(): Promise<void> }> {
+async function forwardBrowser(endpoint: string, http: Pick<SynthIdBrowserHttp, 'fetch'>, signal: AbortSignal, timeout: number, onNavigationFailure: (error: unknown) => void, proxyCredentials?: ProxyCredentials): Promise<{ close(): void; shutdown(): Promise<void> }> {
   const socket = new WebSocket(endpoint)
   let nextId = 0
   const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>()

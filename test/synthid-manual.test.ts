@@ -4,10 +4,11 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTestApp, type TestApp } from '@luckylillia-dev/plugin-sdk/testing'
 import { ManualSynthIdClient as SynthIdClient, ManualSynthIdError, describeManualSynthIdFailure, synthIdCredentialIdentity, type ManualSynthIdCredentials } from '../src/synthid-manual.js'
-import { PNG, startFakeAi, type FakeAnswer, type FakeCall } from './fakeAi.js'
+import { mockStdHttp, PNG, startFakeAi, type FakeAnswer, type FakeCall } from './fakeAi.js'
 import { imageResult, jwt, redirectSynthId, rpc, synthIdFixture } from './fakeSynthidManual.js'
 
 let app: TestApp
+let httpSpy: ReturnType<typeof mockStdHttp>
 let fake: Awaited<ReturnType<typeof startFakeAi>>
 let fixture: ReturnType<typeof synthIdFixture>
 let override: ((call: FakeCall) => FakeAnswer | undefined) | undefined
@@ -21,11 +22,10 @@ beforeEach(async () => {
   override = undefined
   fake = await startFakeAi(call => override?.(call) ?? fixture.route(call))
   app = await createTestApp()
-  const fetch = app.ctx.http.fetch.bind(app.ctx.http)
-  vi.spyOn(app.ctx.http, 'fetch').mockImplementation((url, init, config) => {
+  httpSpy = mockStdHttp(app, (url, init, _config, realFetch) => {
     const local = redirectSynthId(url, fake.url)
     if (!String(local).startsWith(fake.url + '/')) throw new Error('unexpected external request in test')
-    return fetch(local, init, config)
+    return realFetch(local, init)
   })
   client = new SynthIdClient(app.ctx, fixture.config)
 })
@@ -84,10 +84,11 @@ describe('SynthID credential source identity', () => {
 describe('SynthID manual credential HTTP client', () => {
   it('refreshes the login, uploads the original bytes and sends the documented image RPC', async () => {
     const hooks: string[] = []
-    app.ctx.on('http/fetch-init', (url, _init, config) => {
+    app.ctx.on('http/fetch', (url, _init, config, next) => {
       hooks.push(url.pathname)
       expect(config.proxyAgent).not.toBe('')
-    })
+      return next()
+    }, { prepend: true })
     expect(await client.detect(image())).toEqual({ status: 'detected', source: 'google', confidence: 'high' })
     expect(fake.calls.map(phase)).toEqual(['auth', 'start', 'upload, finalize', 'detect'])
     expect(hooks).toHaveLength(4)
@@ -310,7 +311,8 @@ describe('SynthID manual credential HTTP client', () => {
   it('cancels in-flight and queued detections when its plugin is unloaded', async () => {
     fixture.uploaded.delay = 200
     let scoped!: SynthIdClient
-    const fiber = await app.ctx.plugin({ name: 'synthid-test', inject: ['http'], apply(ctx) { scoped = new SynthIdClient(ctx, fixture.config) } })
+    const fiber = app.ctx.use({ name: 'synthid-test', inject: ['std:http'], apply(ctx) { scoped = new SynthIdClient(ctx, fixture.config) } })
+    await fiber
     const results = Promise.allSettled([scoped.detect(image()), scoped.detect(image())])
     await vi.waitFor(() => expect(fake.calls.some(call => phase(call) === 'upload, finalize')).toBe(true))
     await fiber.dispose()
@@ -348,7 +350,7 @@ describe('SynthID manual credential HTTP client', () => {
   })
 
   it('does not leak network exception details that contain private credentials', async () => {
-    vi.mocked(app.ctx.http.fetch).mockRejectedValueOnce(new Error(JSON.stringify(fixture.config)))
+    httpSpy.mockRejectedValueOnce(new Error(JSON.stringify(fixture.config)))
     let caught: unknown
     try { await client.detect(image()) } catch (error) { caught = error }
     expect(caught).toBeInstanceOf(ManualSynthIdError)
